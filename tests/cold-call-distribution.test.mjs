@@ -23,10 +23,21 @@ async function employee(name, role) {
       [invite.accountId],
     )
   ).rows[0];
-  return new SessionService(h.database, {
+  return profileOf(account);
+}
+const profileOf = (account) =>
+  new SessionService(h.database, {
     consume: async () => true,
   }).employeeProfile(account);
-}
+const profile = async (email) =>
+  profileOf(
+    (
+      await h.db.query(
+        "SELECT * FROM platform.company_employee_accounts WHERE email=$1",
+        [email.toLowerCase()],
+      )
+    ).rows[0],
+  );
 async function upload(source, count, fields = {}, status = 201) {
   const rows = Array.from(
     { length: count },
@@ -70,7 +81,7 @@ before(async () => {
   h = await tenantHarness();
   [owner, other] = h.principals;
   owner.permissions.push("team.read", "team.manage");
-  leader = await employee("Leader", "team_leader");
+  leader = await employee("Leader", "expert");
   advisor = await employee("Advisor", "property_advisor");
   senior = await employee("Senior", "senior");
   solo = await employee("Solo", "property_consultant");
@@ -81,6 +92,8 @@ before(async () => {
       memberUserIds: [leader.id, advisor.id, senior.id],
     })
   ).body;
+  // Leading the team promotes them to Team Leader.
+  leader = await profile(leader.email);
 });
 after(async () => h?.close());
 afterEach(() => {

@@ -1,6 +1,6 @@
 import { ASSIGNABLE_COMPANY_ROLES } from "../../../common/auth/company-roles.js";
 import { ApiProperty, ApiPropertyOptional } from "@nestjs/swagger";
-import { Transform } from "class-transformer";
+import { Transform, Type } from "class-transformer";
 import {
   IsEmail,
   IsArray,
@@ -16,12 +16,61 @@ import {
   Matches,
   MaxLength,
   MinLength,
+  ValidateNested,
 } from "class-validator";
 const trim = ({ value }: { value: unknown }) =>
   typeof value === "string" ? value.trim() : value;
 export const TEAM_ROLES = ASSIGNABLE_COMPANY_ROLES;
 export type TeamRole = (typeof TEAM_ROLES)[number];
+/** Where an employee sits in the sales hierarchy. Each field applies to the
+ * matching role; an omitted field is left as it is. */
+export class SalesPlacement {
+  /** Sales ranks: the team they belong to. */
+  @IsOptional()
+  @IsUUID()
+  @ApiPropertyOptional({ format: "uuid", nullable: true })
+  declare teamId?: string | null;
+  /** Team Leader: an existing team to lead. */
+  @IsOptional()
+  @IsUUID()
+  @ApiPropertyOptional({ format: "uuid" })
+  declare leadsTeamId?: string;
+  /** Team Leader: or the name of a new team to lead. */
+  @IsOptional()
+  @IsString()
+  @Transform(trim)
+  @MinLength(2)
+  @MaxLength(120)
+  @ApiPropertyOptional({ minLength: 2, maxLength: 120 })
+  declare newTeamName?: string;
+  /** Sales Manager: every team they manage. */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(200)
+  @ArrayUnique()
+  @IsUUID(undefined, { each: true })
+  @ApiPropertyOptional({ type: [String] })
+  declare managedTeamIds?: string[];
+  /** Sales Manager: the director they report to. */
+  @IsOptional()
+  @IsUUID()
+  @ApiPropertyOptional({ format: "uuid", nullable: true })
+  declare directorUserId?: string | null;
+  /** Sales Director: every manager under them. */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(200)
+  @ArrayUnique()
+  @IsUUID(undefined, { each: true })
+  @ApiPropertyOptional({ type: [String] })
+  declare managerUserIds?: string[];
+}
 export class TeamInvite {
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => SalesPlacement)
+  @ApiPropertyOptional({ type: SalesPlacement })
+  declare placement?: SalesPlacement;
   @IsString()
   @Transform(trim)
   @MinLength(2)
@@ -91,6 +140,11 @@ export class SalesTeamInput {
   @ArrayUnique()
   @IsUUID(undefined, { each: true })
   declare memberUserIds: string[];
+  /** Brokerage only. Omit to keep the current manager; null removes it. */
+  @IsOptional()
+  @IsUUID()
+  @ApiPropertyOptional({ format: "uuid", nullable: true })
+  declare managerUserId?: string | null;
 }
 export class SalesTeamUpdate extends SalesTeamInput {
   @ApiProperty({ type: Number, minimum: 0 })
@@ -100,6 +154,11 @@ export class SalesTeamUpdate extends SalesTeamInput {
 }
 
 export class EmployeeRoles {
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => SalesPlacement)
+  @ApiPropertyOptional({ type: SalesPlacement })
+  declare placement?: SalesPlacement;
   @IsArray()
   @ArrayMinSize(1)
   @ArrayMaxSize(8)

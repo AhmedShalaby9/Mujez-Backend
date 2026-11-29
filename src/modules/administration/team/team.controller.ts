@@ -22,6 +22,7 @@ import {
   EmployeeRoles,
   SalesTeamInput,
   SalesTeamUpdate,
+  SalesPlacement,
 } from "./team.dto.js";
 import { TeamWorkService } from "./team-work.service.js";
 import {
@@ -96,6 +97,20 @@ export class TeamController {
   ) {
     return this.service.groups(req.principal);
   }
+  @Get("hierarchy")
+  @RequireAccess(["company_admin", "company_user"])
+  hierarchy(@Req() req: AuthRequest) {
+    return this.service.hierarchy(req.principal);
+  }
+  @Post("hierarchy/:userId")
+  @RequireAccess(["company_admin", "company_user"])
+  place(
+    @Param("userId", ParseUUIDPipe) userId: string,
+    @Body() input: SalesPlacement,
+    @Req() req: AuthRequest,
+  ) {
+    return this.service.place(req.principal, userId, input);
+  }
   @Get("my-team") @RequireAccess(["company_user"], "team.self.read") myTeam(
     @Req() req: AuthRequest,
   ) {
@@ -133,6 +148,8 @@ export class TeamController {
       id,
       input.roles,
       input.version,
+      false,
+      input.placement,
     );
   }
   @Get() @RequireAccess(["company_admin", "company_user"]) list(

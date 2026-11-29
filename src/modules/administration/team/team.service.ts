@@ -6,6 +6,7 @@ import {
   ADMIN_ONLY_ROLES,
   OFFICE_SALES_ROLES,
   TEAM_MEMBER_ROLES,
+  BROKERAGE_LADDER_ROLES,
   primaryCompanyRole,
   isTeamLeadRole,
 } from "../../../common/auth/company-roles.js";
@@ -24,6 +25,14 @@ import { SalesService } from "../../sales/leads/sales.service.js";
 import { hashPassword } from "../../../common/auth/password.js";
 import { recordTenantEvent } from "../../../infrastructure/outbox/domain-events.js";
 import { applyInviteDetails } from "./team-onboarding.js";
+import {
+  applyPlacement,
+  guardSelfPlacement,
+  leadsATeam,
+  releaseLinks,
+  usersWithRole,
+  validatePlacement,
+} from "./sales-placement.js";
 import type {
   TeamInvite,
   TeamStatus,
@@ -31,6 +40,7 @@ import type {
   TeamRole,
   SalesTeamInput,
   SalesTeamUpdate,
+  SalesPlacement,
 } from "./team.dto.js";
 const digest = (s: string) => createHash("sha256").update(s).digest("hex");
 const iso = (v: any) => (v ? new Date(v).toISOString() : null);
@@ -238,9 +248,11 @@ export class TeamService {
     selected: TeamRole[],
     version?: number,
     legacy = false,
+    placement?: SalesPlacement,
   ) {
     const { hr } = await this.assigner(p);
     const office = await this.officeRoles(p, selected);
+    if (placement) await this.brokerageOnly(p);
     const account = (
       await this.db.platform((c) =>
         c.query(
@@ -302,13 +314,31 @@ export class TeamService {
         throw new ConflictException(
           "Assign another team lead before removing the Team Lead role.",
         );
-      if ([...user.roles].sort().join(",") === [...roles].sort().join(","))
+      if (placement) {
+        guardSelfPlacement(p, hr, user.id);
+        await validatePlacement(c, p.companyId!, roles, placement, user.id);
+      }
+      // A Team Leader needs a team to lead.
+      if (
+        roles.includes("team_leader") &&
+        !user.roles.includes("team_leader") &&
+        !placement?.leadsTeamId &&
+        !placement?.newTeamName &&
+        !(await leadsATeam(c, p.companyId!, user.id))
+      )
+        throw new BadRequestException("Choose a team for the Team Leader.");
+      if ([...user.roles].sort().join(",") === [...roles].sort().join(",")) {
+        if (placement) {
+          await applyPlacement(c, p, user.id, placement);
+          await syncTeamReporting(c, p);
+        }
         return {
           status: "unchanged",
           role: primary,
           roles: user.roles,
           rolesVersion: user.roles_version,
         };
+      }
       const roleIds = new Map<string, string>();
       for (const key of roles)
         roleIds.set(key, await this.roleId(c, p.companyId!, key));
@@ -333,6 +363,8 @@ export class TeamService {
           "INSERT INTO tenant.user_additional_roles(company_id,user_id,role_id) VALUES($1,$2,$3)",
           [p.companyId, user.id, roleIds.get(key)],
         );
+      await releaseLinks(c, p, user.id, roles);
+      if (placement) await applyPlacement(c, p, user.id, placement);
       await syncTeamReporting(c, p);
       await recordTenantEvent(c, {
         companyId: p.companyId!,
@@ -355,7 +387,7 @@ export class TeamService {
   private async readGroups(c: PoolClient, companyId: string, leadId?: string) {
     const teams = (
       await c.query(
-        `SELECT t.id,t.name,t.lead_user_id,t.version,t.created_at,t.updated_at FROM tenant.teams t WHERE t.company_id=$1 ${leadId ? "AND t.lead_user_id=$2" : ""} ORDER BY t.name,t.id`,
+        `SELECT t.id,t.name,t.lead_user_id,t.manager_user_id,t.version,t.created_at,t.updated_at FROM tenant.teams t WHERE t.company_id=$1 ${leadId ? "AND t.lead_user_id=$2" : ""} ORDER BY t.name,t.id`,
         leadId ? [companyId, leadId] : [companyId],
       )
     ).rows;
@@ -371,6 +403,7 @@ export class TeamService {
         id: t.id,
         name: t.name,
         leadUserId: t.lead_user_id,
+        managerUserId: t.manager_user_id,
         version: t.version,
         createdAt: iso(t.created_at),
         updatedAt: iso(t.updated_at),
@@ -422,8 +455,21 @@ export class TeamService {
       throw new BadRequestException(
         "Choose active or invited employees from this company.",
       );
+    if (input.managerUserId) await this.brokerageOnly(p);
     return this.db.tenant(p.companyId!, async (c) => {
       await this.lock(c, p.companyId!);
+      if (input.managerUserId) {
+        if (
+          !(await usersWithRole(c, p.companyId!, "sales_manager")).has(
+            input.managerUserId,
+          )
+        )
+          throw new BadRequestException(
+            "Choose a Sales Manager from this company.",
+          );
+        if (hr && input.managerUserId === p.id)
+          throw new ForbiddenException("HR cannot appoint themselves manager");
+      }
       const before = id
         ? (
             await c.query(
@@ -492,6 +538,11 @@ export class TeamService {
               [p.companyId, input.name, input.leadUserId, p.id],
             )
           ).rows[0];
+      if (input.managerUserId !== undefined)
+        await c.query(
+          "UPDATE tenant.teams SET manager_user_id=$3 WHERE company_id=$1 AND id=$2",
+          [p.companyId, team.id, input.managerUserId],
+        );
       await c.query(
         "UPDATE tenant.users SET team_id=NULL,updated_at=now(),updated_by=$3 WHERE company_id=$1 AND team_id=$2",
         [p.companyId, team.id, p.id],
@@ -541,6 +592,9 @@ export class TeamService {
           name: input.name,
           leadUserId: input.leadUserId,
           memberUserIds: ids,
+          ...(input.managerUserId !== undefined
+            ? { managerUserId: input.managerUserId }
+            : {}),
         },
         payload: { version: team.version },
       });
@@ -565,6 +619,18 @@ export class TeamService {
       );
     if (hr && input.salaryMinor)
       throw new ForbiddenException("Only the company admin can set a salary");
+    const placement = input.placement;
+    if (placement) await this.brokerageOnly(p);
+    if (
+      roles.includes("team_leader") &&
+      !placement?.leadsTeamId &&
+      !placement?.newTeamName
+    )
+      throw new BadRequestException("Choose a team for the Team Leader.");
+    if (placement)
+      await this.db.tenant(p.companyId!, (c) =>
+        validatePlacement(c, p.companyId!, roles, placement, null),
+      );
     const result = await this.db
       .platform(async (c) => {
         await c.query(
@@ -617,6 +683,12 @@ export class TeamService {
           );
         throw e;
       });
+    if (placement)
+      await this.db.tenant(p.companyId!, async (c) => {
+        await this.lock(c, p.companyId!);
+        await applyPlacement(c, p, result.userId, placement);
+        await syncTeamReporting(c, p);
+      });
     await applyInviteDetails(
       this.db,
       p,
@@ -625,6 +697,85 @@ export class TeamService {
       input.salaryMinor,
     );
     return result;
+  }
+  /** The sales hierarchy exists for brokerage companies only. */
+  private async brokerageOnly(p: Principal) {
+    const found = await this.db.platform(
+      async (c) =>
+        (
+          await c.query(
+            "SELECT 1 FROM platform.companies WHERE id=$1 AND company_type='brokerage'",
+            [p.companyId],
+          )
+        ).rowCount,
+    );
+    if (!found)
+      throw new BadRequestException(
+        "The sales hierarchy is available to brokerage companies.",
+      );
+  }
+  /** Everyone and every team in the hierarchy, for the management screens. */
+  async hierarchy(p: Principal) {
+    await this.actor(p, "team.read");
+    await this.brokerageOnly(p);
+    return this.db.tenant(
+      p.companyId!,
+      async (c) => {
+        const people = await c.query(
+          `SELECT u.id,u.name,u.status,u.team_id,u.director_user_id,${COMPANY_ROLE_FIELDS} FROM tenant.users u WHERE u.company_id=$1 AND u.identity_pool='company_user' AND u.deleted_at IS NULL AND u.status IN ('active','invited') ORDER BY u.name,u.id`,
+          [p.companyId],
+        );
+        const teams = await c.query(
+          "SELECT id,name,lead_user_id,manager_user_id,version FROM tenant.teams WHERE company_id=$1 ORDER BY name,id",
+          [p.companyId],
+        );
+        return {
+          people: people.rows
+            .filter((u) =>
+              u.roles.some((r: string) =>
+                (BROKERAGE_LADDER_ROLES as readonly string[]).includes(r),
+              ),
+            )
+            .map((u) => ({
+              userId: u.id,
+              name: u.name,
+              status: u.status,
+              roles: u.roles,
+              teamId: u.team_id,
+              directorUserId: u.director_user_id,
+            })),
+          teams: teams.rows.map((t) => ({
+            id: t.id,
+            name: t.name,
+            leadUserId: t.lead_user_id,
+            managerUserId: t.manager_user_id,
+            version: t.version,
+          })),
+        };
+      },
+      true,
+    );
+  }
+  /** Move someone within the hierarchy without changing their roles. */
+  async place(p: Principal, userId: string, placement: SalesPlacement) {
+    const { hr } = await this.assigner(p);
+    await this.brokerageOnly(p);
+    guardSelfPlacement(p, hr, userId);
+    if (hr) await this.guardAccount(p, userId);
+    return this.db.tenant(p.companyId!, async (c) => {
+      await this.lock(c, p.companyId!);
+      const user = (
+        await c.query(
+          `SELECT u.id,${COMPANY_ROLE_FIELDS} FROM tenant.users u WHERE u.company_id=$1 AND u.id=$2 AND u.identity_pool='company_user' AND u.deleted_at IS NULL AND u.status IN ('active','invited') FOR UPDATE OF u`,
+          [p.companyId, userId],
+        )
+      ).rows[0];
+      if (!user) throw new NotFoundException("Employee not found");
+      await validatePlacement(c, p.companyId!, user.roles, placement, userId);
+      await applyPlacement(c, p, userId, placement);
+      await syncTeamReporting(c, p);
+      return { status: "updated" };
+    });
   }
   async resend(p: Principal, accountId: string) {
     if ((await this.actor(p, "team.manage")).hr)
