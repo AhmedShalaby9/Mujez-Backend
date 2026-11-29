@@ -63,6 +63,16 @@ export class DealListQuery {
   @IsOptional()
   @IsIn(["eoi", "reservation", "contracted", "cancelled"])
   status?: string;
+  /** Several statuses, comma separated, e.g. "reservation,contracted". */
+  @IsOptional()
+  @Matches(
+    /^(eoi|reservation|contracted|cancelled)(,(eoi|reservation|contracted|cancelled))*$/,
+  )
+  statuses?: string;
+  /** Created in this Cairo month, this year or last year. */
+  @IsOptional() @IsIn(["month", "year", "last_year"]) period?: string;
+  /** Only deals where the signed-in person is the agent. */
+  @IsOptional() @IsIn(["true"]) mine?: string;
   @IsOptional() @IsIn(["pending", "approved", "rejected"]) approval?: string;
   @IsOptional() @IsString() @Length(1, 100) search?: string;
   @IsOptional() @IsUUID() agentId?: string;

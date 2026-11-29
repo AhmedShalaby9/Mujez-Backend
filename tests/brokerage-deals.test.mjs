@@ -447,3 +447,61 @@ test("a contract file is required to become contracted", async () => {
   // Already contracted: later edits need no further file.
   await move(contracted.version, []);
 });
+
+test("deals filter by several statuses, creation period and my deals, with faceted counts", async () => {
+  h.state.principal = owner;
+  const made = {};
+  for (const [key, status, created, mine] of [
+    ["a", "eoi", "now()", false],
+    ["b", "reservation", "now()", true],
+    ["c", "contracted", "now()", true],
+    ["d", "reservation", "now()-interval '1 year'", false],
+    ["e", "cancelled", "now()-interval '3 years'", false],
+  ]) {
+    const status0 = status === "cancelled" ? "reservation" : status;
+    const r = (
+      await h.post(
+        "brokerage/deals",
+        deal({
+          clientName: "Facet " + key,
+          status: status0,
+          agentId: mine ? owner.id : agent.id,
+        }),
+      )
+    ).body;
+    await h.db.query(
+      `UPDATE tenant.brokerage_deals SET status=$2,created_at=date_trunc('month',now())+interval '2 days'+(${created}-now()) WHERE id=$1`,
+      [r.id, status],
+    );
+    made[key] = r.id;
+  }
+  const get = async (query) =>
+    (await h.get("brokerage/deals?limit=100&search=Facet" + query)).body;
+  const keys = (body) =>
+    body.items
+      .map((d) => d.clientName.slice(-1))
+      .sort()
+      .join("");
+  let r = await get("");
+  assert.equal(keys(r), "abcde");
+  assert.deepEqual(r.periods, { month: 3, year: 3, lastYear: 1 });
+  r = await get("&statuses=reservation,contracted");
+  assert.equal(keys(r), "bcd");
+  assert.deepEqual(r.periods, { month: 2, year: 2, lastYear: 1 });
+  // Status counts ignore the status filter, so every chip keeps its number.
+  assert.deepEqual(r.summary, {
+    eoi: 1,
+    reservation: 2,
+    contracted: 1,
+    cancelled: 1,
+  });
+  r = await get("&period=month");
+  assert.equal(keys(r), "abc");
+  assert.deepEqual(r.summary, { eoi: 1, reservation: 1, contracted: 1 });
+  r = await get("&period=last_year&statuses=reservation");
+  assert.equal(keys(r), "d");
+  r = await get("&mine=true&period=month");
+  assert.equal(keys(r), "bc");
+  await h.get("brokerage/deals?statuses=reservation,unknown", 400);
+  await h.get("brokerage/deals?period=week", 400);
+});
