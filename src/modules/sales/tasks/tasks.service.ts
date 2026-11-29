@@ -1,4 +1,9 @@
 import {
+  canSee,
+  isRestricted,
+  visibleUsers,
+} from "../../../common/auth/visibility.js";
+import {
   allowedProjects,
   clientProjectSql,
 } from "../../office/office-projects.js";
@@ -150,7 +155,7 @@ export class TasksService {
       (office
         ? t.lead_id !== null ||
           (members !== null && !members.includes(t.assignee_id))
-        : !!t.office_client_id || (p.scope === "own" && t.assignee_id !== p.id))
+        : !!t.office_client_id || !canSee(p, t.assignee_id))
     )
       throw new NotFoundException("Task not found");
     return office
@@ -181,8 +186,8 @@ export class TasksService {
           ? []
           : (
               await c.query(
-                "SELECT id,name FROM tenant.users WHERE company_id=$1 AND status='active' AND deleted_at IS NULL AND role_id IN(SELECT id FROM tenant.roles WHERE company_id=$1 AND 'leads.read'=ANY(permissions)) ORDER BY name,id LIMIT 1000",
-                [p.companyId],
+                "SELECT id,name FROM tenant.users WHERE company_id=$1 AND status='active' AND deleted_at IS NULL AND role_id IN(SELECT id FROM tenant.roles WHERE company_id=$1 AND 'leads.read'=ANY(permissions)) AND ($2::uuid[] IS NULL OR id=ANY($2::uuid[])) ORDER BY name,id LIMIT 1000",
+                [p.companyId, visibleUsers(p)],
               )
             ).rows,
       canManage: p.permissions.includes("tasks.manage"),
@@ -431,8 +436,7 @@ export class TasksService {
         throw new ForbiddenException();
       if (leadId) await officeClientLink(c, p, leadId, assigneeId);
     }
-    if (!office && p.scope === "own" && assigneeId !== p.id)
-      throw new ForbiddenException();
+    if (!office && !canSee(p, assigneeId)) throw new ForbiddenException();
     if (!office && leadId !== old?.lead_id && leadId) {
       if (!p.permissions.includes("leads.read"))
         throw new ForbiddenException("Lead access is required to link a task");
@@ -440,9 +444,9 @@ export class TasksService {
         !(
           await c.query(
             "SELECT id FROM tenant.leads WHERE company_id=$1 AND id=$2 AND archived_at IS NULL" +
-              (p.scope === "own" ? " AND owner_user_id=$3" : ""),
-            p.scope === "own"
-              ? [p.companyId, leadId, p.id]
+              (isRestricted(p) ? " AND owner_user_id=ANY($3::uuid[])" : ""),
+            isRestricted(p)
+              ? [p.companyId, leadId, visibleUsers(p)]
               : [p.companyId, leadId],
           )
         ).rowCount

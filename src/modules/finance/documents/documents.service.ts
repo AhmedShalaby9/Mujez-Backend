@@ -1,3 +1,4 @@
+import { canSee, visibleUsers } from "../../../common/auth/visibility.js";
 import {
   Injectable,
   BadRequestException,
@@ -31,9 +32,9 @@ const META = `SELECT d.id,d.company_id,d.kind,d.title,d.file_name,d.mime_type,d.
  * visibility, as the rest of the own-scope rules do. */
 function ownsDocument(p: Principal, d: any) {
   return (
-    d.uploaded_by === p.id ||
-    d.lead_owner_id === p.id ||
-    d.contract_owner_id === p.id
+    canSee(p, d.uploaded_by) ||
+    canSee(p, d.lead_owner_id) ||
+    canSee(p, d.contract_owner_id)
   );
 }
 export function documentDto(d: any) {
@@ -130,10 +131,12 @@ export class DocumentsService {
       async (c) => {
         const args: any[] = [p.companyId],
           w = ["d.company_id=$1"];
-        if (p.scope === "own") {
-          args.push(p.id);
+        const ids = visibleUsers(p);
+        if (ids) {
+          args.push(ids);
+          const any = `=ANY($${args.length}::uuid[])`;
           w.push(
-            `(d.uploaded_by=$${args.length} OR l.owner_user_id=$${args.length} OR c.owner_id=$${args.length})`,
+            `(d.uploaded_by${any} OR l.owner_user_id${any} OR c.owner_id${any})`,
           );
         }
         if (q.archived !== "all")
@@ -226,7 +229,7 @@ export class DocumentsService {
         id,
       ])
     ).rows[0];
-    if (!d || (p.scope === "own" && !ownsDocument(p, d)))
+    if (!d || !ownsDocument(p, d))
       throw new NotFoundException("Document not found");
     return d;
   }
@@ -362,7 +365,8 @@ export class DocumentsService {
   }
   async review(p: Principal, id: string, b: DocumentReview) {
     await this.sales.access(p, "documents.manage");
-    if (p.scope !== "company")
+    // Managers review within their branch; row() checks the document is theirs.
+    if (p.scope !== "company" && p.scope !== "team")
       throw new ForbiddenException(
         "Document review requires company-wide management access",
       );

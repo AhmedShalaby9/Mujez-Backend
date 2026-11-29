@@ -1,3 +1,4 @@
+import { canSee } from "../../../common/auth/visibility.js";
 import {
   Injectable,
   BadRequestException,
@@ -75,7 +76,7 @@ export class ContractsService {
         [p.companyId, id],
       )
     ).rows[0];
-    if (!row || (p.scope === "own" && row.owner_id !== p.id))
+    if (!row || !canSee(p, row.owner_id))
       throw new NotFoundException("Contract not found");
     return row;
   }
@@ -300,7 +301,7 @@ export class ContractsService {
           }
         }
         const owner = b.ownerId ?? p.id;
-        if (p.scope === "own" && owner !== p.id) throw new ForbiddenException();
+        if (!canSee(p, owner)) throw new ForbiddenException();
         if (
           !(
             await c.query(

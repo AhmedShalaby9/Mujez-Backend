@@ -21,6 +21,8 @@ export interface Principal {
   company?: { type?: string };
   scope: "own" | "team" | "company" | "platform";
   teamId?: string;
+  /** Team scope: the people whose sales records this user may work with. */
+  teamUserIds?: string[];
   mustChangePassword?: boolean;
   roleName?: { en: string; ar: string };
   /** Present only when this principal is a platform admin inside a controlled workspace session. */

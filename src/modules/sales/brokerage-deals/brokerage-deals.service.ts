@@ -1,3 +1,4 @@
+import { canSee, visibleUsers } from "../../../common/auth/visibility.js";
 import {
   BadRequestException,
   ConflictException,
@@ -10,7 +11,7 @@ import type { Principal } from "../../../common/auth/access.js";
 import { DatabaseService } from "../../../infrastructure/database/database.service.js";
 import { recordTenantEvent } from "../../../infrastructure/outbox/domain-events.js";
 import { isDeepStrictEqual } from "node:util";
-import { SalesService } from "../leads/sales.service.js";
+import { SalesService, ownWhere } from "../leads/sales.service.js";
 import {
   bookDeveloperClaim,
   companyFinanceEnabled,
@@ -210,13 +211,7 @@ export class BrokerageDealsService {
       )
     ).rows;
     const r = rows[0];
-    if (
-      !r ||
-      (p.scope === "own" && r.agent_id !== p.id) ||
-      (p.scope === "team" &&
-        r.agent_id !== p.id &&
-        (!p.teamId || r.agent_team_id !== p.teamId))
-    )
+    if (!r || !canSee(p, r.agent_id))
       throw new NotFoundException("Deal not found");
     return r;
   }
@@ -240,16 +235,14 @@ export class BrokerageDealsService {
       )
     ).rows[0];
     if (!agent) throw new BadRequestException("Choose an active company agent");
-    if (p.scope === "own" && lead.owner_user_id !== p.id)
-      throw new ForbiddenException("Choose your own lead");
-    if (
-      p.scope === "team" &&
-      agentId !== p.id &&
-      (!p.teamId || agent.team_id !== p.teamId)
-    )
+    if (!canSee(p, agentId))
       throw new ForbiddenException("Choose an agent from your team");
-    if (p.scope === "team" && lead.owner_user_id !== agentId)
-      throw new ForbiddenException("Agent must own this lead");
+    if (!canSee(p, lead.owner_user_id))
+      throw new ForbiddenException(
+        p.scope === "own"
+          ? "Choose your own lead"
+          : "Choose a lead in your team",
+      );
     const project = (
       await c.query(
         "SELECT brokerage_developer_id FROM tenant.projects WHERE company_id=$1 AND id=$2 AND archived_at IS NULL",
@@ -351,20 +344,15 @@ export class BrokerageDealsService {
     return this.db.tenant(p.companyId!, async (c) => ({
       leads: (
         await c.query(
-          `SELECT id,name,phone,owner_user_id AS "ownerId" FROM tenant.leads WHERE company_id=$1 AND archived_at IS NULL ${p.scope === "own" ? "AND owner_user_id=$2" : p.scope === "team" ? "AND (owner_user_id=$2 OR owner_user_id IN (SELECT id FROM tenant.users WHERE company_id=$1 AND team_id=$3))" : ""} ORDER BY created_at DESC LIMIT 50`,
-          p.scope === "own"
-            ? [p.companyId, p.id]
-            : p.scope === "team"
-              ? [p.companyId, p.id, p.teamId ?? null]
-              : [p.companyId],
+          `SELECT id,name,phone,owner_user_id AS "ownerId" FROM tenant.leads WHERE company_id=$1 AND archived_at IS NULL AND ($2::uuid[] IS NULL OR owner_user_id=ANY($2::uuid[])) ORDER BY created_at DESC LIMIT 50`,
+          [p.companyId, visibleUsers(p)],
         )
       ).rows.map((x) => ({ ...x, name: name(x.name) })),
       agents: (
         await c.query(
-          `SELECT u.id,u.name FROM tenant.users u JOIN tenant.roles r ON r.company_id=u.company_id AND r.id=u.role_id WHERE u.company_id=$1 AND u.status='active' AND u.deleted_at IS NULL AND 'leads.read'=ANY(r.permissions) ${p.scope === "team" ? "AND (u.id=$2 OR u.team_id=$3)" : ""} ORDER BY u.name`,
-          p.scope === "team"
-            ? [p.companyId, p.id, p.teamId ?? null]
-            : [p.companyId],
+          `SELECT u.id,u.name FROM tenant.users u JOIN tenant.roles r ON r.company_id=u.company_id AND r.id=u.role_id WHERE u.company_id=$1 AND u.status='active' AND u.deleted_at IS NULL AND 'leads.read'=ANY(r.permissions) AND ($2::uuid[] IS NULL OR u.id=ANY($2::uuid[])) ORDER BY u.name`,
+          // Own scope keeps the names; the dashboard fixes their agent.
+          [p.companyId, p.scope === "team" ? visibleUsers(p) : null],
         )
       ).rows,
       developers: (
@@ -392,16 +380,8 @@ export class BrokerageDealsService {
     return this.db.tenant(p.companyId!, async (c) => {
       const args: any[] = [p.companyId];
       const where = ["l.company_id=$1", "l.archived_at IS NULL"];
-      if (p.scope === "own") {
-        args.push(p.id);
-        where.push(`l.owner_user_id=$${args.length}`);
-      }
-      if (p.scope === "team") {
-        args.push(p.id, p.teamId ?? null);
-        where.push(
-          `(l.owner_user_id=$${args.length - 1} OR l.owner_user_id IN (SELECT id FROM tenant.users WHERE company_id=$1 AND team_id=$${args.length}))`,
-        );
-      }
+      const own = ownWhere(p, args, "l.owner_user_id");
+      if (own) where.push(own);
       if (search?.trim()) {
         args.push(`%${search.trim().replace(/[%_]/g, "\\$&")}%`);
         where.push(
@@ -421,16 +401,8 @@ export class BrokerageDealsService {
     return this.db.tenant(p.companyId!, async (c) => {
       const args: any[] = [p.companyId];
       const where = ["d.company_id=$1"];
-      if (p.scope === "own") {
-        args.push(p.id);
-        where.push(`d.agent_id=$${args.length}`);
-      }
-      if (p.scope === "team") {
-        args.push(p.id, p.teamId ?? null);
-        where.push(
-          `(d.agent_id=$${args.length - 1} OR d.agent_id IN (SELECT id FROM tenant.users WHERE company_id=$1 AND team_id=$${args.length}))`,
-        );
-      }
+      const own = ownWhere(p, args, "d.agent_id");
+      if (own) where.push(own);
       const scopeArgs = [...args],
         scopeWhere = where.join(" AND ");
       if (q.status) {

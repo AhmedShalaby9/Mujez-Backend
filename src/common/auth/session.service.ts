@@ -1,3 +1,4 @@
+import { salesScope, type SalesScope } from "./sales-scope.js";
 import { COMPANY_ROLE_FIELDS } from "./company-roles.js";
 import { Optional } from "@nestjs/common";
 import { SettingsService } from "../../modules/platform/settings/settings.service.js";
@@ -260,6 +261,23 @@ export class SessionService {
     });
     return { token, seconds };
   }
+  /** Brokerage sales ranks are limited to what sits below them. */
+  private async salesReach(companyId: string, user: any): Promise<SalesScope> {
+    const stored = user.scope as SalesScope["scope"];
+    const brokerage = await this.db.platform(
+      async (c) =>
+        (
+          await c.query(
+            "SELECT 1 FROM platform.companies WHERE id=$1 AND company_type='brokerage'",
+            [companyId],
+          )
+        ).rowCount,
+    );
+    if (!brokerage) return { scope: stored };
+    return this.db.tenant(companyId, (c) =>
+      salesScope(c, companyId, user.id, user.roles ?? [user.role], stored),
+    );
+  }
   async employeeProfile(a: any) {
     const user = await this.db.tenant(
       a.company_id,
@@ -272,11 +290,12 @@ export class SessionService {
         ).rows[0],
     );
     if (!user) throw new UnauthorizedException();
+    const reach = await this.salesReach(a.company_id, user);
     return {
       id: user.id,
       subject: user.id,
       pool: "company_user" as const,
-      scope: user.scope as "own" | "team" | "company",
+      ...reach,
       companyId: a.company_id,
       name: user.name,
       email: user.email,

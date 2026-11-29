@@ -1,3 +1,4 @@
+import { canSee } from "../../../common/auth/visibility.js";
 import {
   Injectable,
   NotFoundException,
@@ -148,7 +149,7 @@ export class ReservationsService {
         id,
       ])
     ).rows[0];
-    if (!row || (p.scope === "own" && row.assignee_id !== p.id))
+    if (!row || !canSee(p, row.assignee_id))
       throw new NotFoundException("Reservation not found");
     return row;
   }
@@ -229,8 +230,7 @@ export class ReservationsService {
         )
           throw new BadRequestException("Select an active company lead");
         const assignee = b.assigneeId === undefined ? p.id : b.assigneeId;
-        if (p.scope === "own" && assignee !== p.id)
-          throw new ForbiddenException();
+        if (!canSee(p, assignee)) throw new ForbiddenException();
         if (
           assignee &&
           !(
