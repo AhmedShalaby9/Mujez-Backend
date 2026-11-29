@@ -629,6 +629,21 @@
         "tags": ["DemoRequests"]
       }
     },
+    "/api/v1/office/properties/{id}/share": {
+      "post": {
+        "operationId": "OfficeController_share",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": { "201": { "description": "" } },
+        "tags": ["Office"]
+      }
+    },
     "/api/v1/office/cities": {
       "get": {
         "operationId": "OfficeController_cities",
@@ -1054,6 +1069,43 @@
         "responses": { "200": { "description": "" } },
         "summary": "Current office team's performance",
         "tags": ["OfficeTeam"]
+      }
+    },
+    "/api/v1/shared/properties/{reference}": {
+      "get": {
+        "operationId": "OfficeShareController_page",
+        "parameters": [
+          {
+            "name": "reference",
+            "required": true,
+            "in": "path",
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": { "200": { "description": "" } },
+        "summary": "Public page with a property's photos and description",
+        "tags": ["OfficeShare"]
+      }
+    },
+    "/api/v1/shared/properties/{reference}/photos/{id}": {
+      "get": {
+        "operationId": "OfficeShareController_photo",
+        "parameters": [
+          {
+            "name": "reference",
+            "required": true,
+            "in": "path",
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": { "200": { "description": "" } },
+        "tags": ["OfficeShare"]
       }
     },
     "/api/v1/leads": {

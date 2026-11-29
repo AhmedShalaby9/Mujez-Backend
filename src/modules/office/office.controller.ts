@@ -21,11 +21,21 @@ import { ApiOperation } from "@nestjs/swagger";
 import { RequireAccess } from "../../common/auth/access.js";
 import type { AuthRequest } from "../../common/auth/access.guard.js";
 import { OfficeService } from "./office.service.js";
+import { OfficeShareService } from "./office-share.service.js";
 import { OfficeWrite } from "./office.dto.js";
 @RequireAccess(["company_admin", "company_user"], "leads.read")
 @Controller("api/v1/office")
 export class OfficeController {
-  constructor(private readonly s: OfficeService) {}
+  constructor(
+    private readonly s: OfficeService,
+    private readonly shares: OfficeShareService,
+  ) {}
+  @Post("properties/:id/share") share(
+    @Req() r: AuthRequest,
+    @Param("id", ParseUUIDPipe) id: string,
+  ) {
+    return this.shares.create(r.principal, id);
+  }
   @Get("cities") cities(
     @Req() r: AuthRequest,
     @Query() q: Record<string, string>,
@@ -189,6 +199,9 @@ export class OfficeController {
     res.setHeader("Content-Type", file.mime);
     res.setHeader("Cache-Control", "private, no-store");
     res.setHeader("X-Content-Type-Options", "nosniff");
+    // The dashboard is a sibling subdomain, so its <img> tags need "same-site".
+    if (file.kind === "photo")
+      res.setHeader("Cross-Origin-Resource-Policy", "same-site");
     if (file.kind === "contract")
       res.setHeader(
         "Content-Disposition",
