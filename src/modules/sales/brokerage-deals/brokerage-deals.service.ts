@@ -39,6 +39,11 @@ const validDate = (v: unknown) =>
   typeof v === "string" &&
   /^\d{4}-\d{2}-\d{2}$/.test(v) &&
   !Number.isNaN(Date.parse(v));
+/** Moving a deal to contracted needs the signed contract among its files. */
+const contractRequired = () =>
+  new BadRequestException("A contract document is required");
+const hasContract = (docs: { kind: string }[] | undefined) =>
+  !!docs?.some((d) => d.kind === "contract");
 const requiredDetails = [
   "developerSalesperson",
   "developerSalespersonMobile",
@@ -528,6 +533,8 @@ export class BrokerageDealsService {
       throw new BadRequestException("A new deal cannot be cancelled");
     if (!Array.isArray(b.documents) || b.documents.length < 1)
       throw new BadRequestException("At least one document is required");
+    if (b.status === "contracted" && !hasContract(b.documents))
+      throw contractRequired();
     const financeEnabled = await companyFinanceEnabled(this.db, p.companyId!);
     return this.db.tenant(p.companyId!, async (c) => {
       const agentId = await this.validateLinks(c, p, b);
@@ -577,6 +584,18 @@ export class BrokerageDealsService {
       if (old.version !== b.version)
         throw new ConflictException("Deal changed. Refresh before saving");
       const agentId = await this.validateLinks(c, p, b);
+      if (
+        b.status === "contracted" &&
+        old.status !== "contracted" &&
+        !hasContract(b.documents) &&
+        !(
+          await c.query(
+            "SELECT 1 FROM tenant.brokerage_deal_documents WHERE company_id=$1 AND deal_id=$2 AND kind='contract' LIMIT 1",
+            [p.companyId, id],
+          )
+        ).rowCount
+      )
+        throw contractRequired();
       if (
         old.lead_id === b.leadId &&
         old.agent_id === agentId &&
