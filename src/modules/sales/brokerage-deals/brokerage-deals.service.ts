@@ -15,6 +15,7 @@ import {
   bookDeveloperClaim,
   companyFinanceEnabled,
 } from "./brokerage-developer-claim.js";
+import { syncLeadWithDeals } from "./brokerage-lead-status.js";
 import type {
   BrokerageProjectInput,
   DealDecision,
@@ -318,42 +319,14 @@ export class BrokerageDealsService {
       },
     });
   }
-  private async syncLead(
+  /** A signed, approved contract posts the developer's claim. */
+  private async claim(
     c: PoolClient,
     p: Principal,
     r: any,
     financeEnabled: boolean,
   ) {
     if (r.approval_status === "approved" && r.status === "contracted") {
-      const changed = await c.query(
-        "UPDATE tenant.leads SET brokerage_status='closed_deal',stage='won',stage_changed_at=now(),version=version+1,updated_at=now() WHERE company_id=$1 AND id=$2 AND (brokerage_status IS DISTINCT FROM 'closed_deal' OR stage IS DISTINCT FROM 'won')",
-        [p.companyId, r.lead_id],
-      );
-      if (changed.rowCount) {
-        await c.query(
-          "INSERT INTO tenant.lead_activities(company_id,lead_id,actor_id,kind,details) VALUES($1,$2,$3,$4,$5)",
-          [
-            p.companyId,
-            r.lead_id,
-            p.id,
-            "lead.status_changed",
-            JSON.stringify({
-              to: "closed_deal",
-              dealId: r.id,
-              reason: "Approved contracted deal",
-            }),
-          ],
-        );
-        await recordTenantEvent(c, {
-          companyId: p.companyId!,
-          actorId: p.id,
-          action: "lead.closed_by_deal",
-          resourceType: "lead",
-          resourceId: r.lead_id,
-          after: { brokerageStatus: "closed_deal", stage: "won" },
-          payload: { dealId: r.id },
-        });
-      }
       await bookDeveloperClaim(
         this.db,
         c,
@@ -587,8 +560,9 @@ export class BrokerageDealsService {
       await this.insertDocs(c, p, id, b.documents);
       let r = await this.row(c, p, id);
       await this.event(c, p, r, "created");
+      await syncLeadWithDeals(c, p, r.lead_id, id);
       if (approved) {
-        await this.syncLead(c, p, r, financeEnabled);
+        await this.claim(c, p, r, financeEnabled);
         r = await this.row(c, p, id);
       }
       return dto(r);
@@ -644,8 +618,12 @@ export class BrokerageDealsService {
       if (b.documents?.length) await this.insertDocs(c, p, id, b.documents);
       let r = await this.row(c, p, id);
       await this.event(c, p, r, "updated");
+      // A deal moved to another lead changes both of them.
+      if (old.lead_id !== r.lead_id)
+        await syncLeadWithDeals(c, p, old.lead_id, id);
+      await syncLeadWithDeals(c, p, r.lead_id, id);
       if (approved) {
-        await this.syncLead(c, p, r, financeEnabled);
+        await this.claim(c, p, r, financeEnabled);
         r = await this.row(c, p, id);
       }
       return dto(r);
@@ -682,7 +660,8 @@ export class BrokerageDealsService {
         r,
         b.decision === "approved" ? "approved" : "rejected",
       );
-      await this.syncLead(c, p, r, financeEnabled);
+      await syncLeadWithDeals(c, p, r.lead_id, id);
+      await this.claim(c, p, r, financeEnabled);
       r = await this.row(c, p, id);
       return dto(r);
     });
