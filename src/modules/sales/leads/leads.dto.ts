@@ -52,6 +52,7 @@ export const BROKERAGE_LEAD_STATUSES = [
   "closed_deal",
   "closed_outside",
   "eoi",
+  "reserved",
   "meeting_scheduled",
   "meeting_done",
 ] as const;

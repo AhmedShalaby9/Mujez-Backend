@@ -361,6 +361,29 @@ test("audit reader sanitizes old stored secrets and runtime history remains appe
     /permission denied|append.only/i,
   );
 });
+test("audit entries come with names for the records they mention, within the company", async () => {
+  const log = (
+    await h.db.query(
+      "INSERT INTO tenant.audit_logs(company_id,actor_user_id,action,resource_type,resource_id,after) VALUES($1,$2,'names.verify','lead',$3,$4) RETURNING id",
+      [
+        p.companyId,
+        p.id,
+        b.id,
+        { ownerBefore: p.id, ownerAfter: other.id, bulk: true },
+      ],
+    )
+  ).rows[0];
+  const user = (
+    await h.db.query("SELECT name FROM tenant.users WHERE id=$1", [p.id])
+  ).rows[0].name;
+  const d = (await h.get("company-audit/" + log.id)).body;
+  assert.equal(d.names[p.id], user);
+  assert.ok(d.names[b.id], "the record itself is named");
+  // Another company's user is never resolved.
+  assert.equal(d.names[other.id], undefined);
+  const page = (await h.get("company-audit?action=names.verify")).body;
+  assert.equal(page.names[p.id], user);
+});
 test("CSV exports real data, neutralizes formulas and records export once without embedding CSV in audit", async () => {
   await h.db.query("UPDATE tenant.users SET name=$2 WHERE id=$1", [
     p.id,
