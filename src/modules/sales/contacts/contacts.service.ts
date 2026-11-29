@@ -1,3 +1,4 @@
+import { canSee, visibleUsers } from "../../../common/auth/visibility.js";
 import { requireCrmSlot } from "../../../common/auth/crm-quota.js";
 import {
   Injectable,
@@ -57,7 +58,7 @@ export class ContactsService {
         [p.companyId, id],
       )
     ).rows[0];
-    if (!row || (p.scope === "own" && row.owner_user_id !== p.id))
+    if (!row || !canSee(p, row.owner_user_id))
       throw new NotFoundException("Contact not found");
     return row;
   }
@@ -66,8 +67,8 @@ export class ContactsService {
     return this.db.tenant(p.companyId!, async (c) => ({
       owners: (
         await c.query(
-          "SELECT id,name FROM tenant.users WHERE company_id=$1 AND status='active' AND deleted_at IS NULL ORDER BY name,id LIMIT 1000",
-          [p.companyId],
+          "SELECT id,name FROM tenant.users WHERE company_id=$1 AND status='active' AND deleted_at IS NULL AND ($2::uuid[] IS NULL OR id=ANY($2::uuid[])) ORDER BY name,id LIMIT 1000",
+          [p.companyId, p.scope === "team" ? visibleUsers(p) : null],
         )
       ).rows,
       canManage: p.permissions.includes("contacts.manage"),
@@ -209,6 +210,11 @@ export class ContactsService {
     if (p.scope === "own") {
       if (ownerId && ownerId !== p.id) throw new ForbiddenException();
       return p.id;
+    }
+    if (p.scope === "team") {
+      if (ownerId && !canSee(p, ownerId))
+        throw new ForbiddenException("Choose someone in your team");
+      return ownerId ?? p.id;
     }
     if (!ownerId) return null;
     if (

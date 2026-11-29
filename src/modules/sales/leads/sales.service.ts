@@ -1,3 +1,8 @@
+import {
+  canSee,
+  isRestricted,
+  visibleUsers,
+} from "../../../common/auth/visibility.js";
 import { NOT_CONTACTED_SQL } from "./contact-sql.js";
 import { requireCrmSlot } from "../../../common/auth/crm-quota.js";
 import { tenantFeature } from "../../../common/auth/tenant-features.js";
@@ -113,13 +118,14 @@ export function leadDto(l: any) {
       : null,
   };
 }
-/** Row-level "my own records only" clause for own-scope tenant principals
- * (e.g. the Sales Agent role). RLS enforces company isolation; it cannot
+/** Row-level clause for principals limited to some people's records: their own
+ * (e.g. the Sales Agent role) or their branch of the sales hierarchy. RLS enforces company isolation; it cannot
  * express per-user scope, so every scoped list/row query adds this itself. */
 export function ownWhere(p: Principal, args: any[], column: string) {
-  if (p.scope !== "own") return null;
-  args.push(p.id);
-  return column + "=$" + args.length;
+  const ids = visibleUsers(p);
+  if (!ids) return null;
+  args.push(ids);
+  return column + "=ANY($" + args.length + "::uuid[])";
 }
 function filters(p: Principal, q: SalesQuery, board = false) {
   const args: any[] = [p.companyId],
@@ -212,10 +218,12 @@ export class SalesService {
                    WHERE ar.company_id=$1 AND ar.user_id=u.id AND ar.role_id=r.id
                  ))
              )
+             AND ($2::uuid[] IS NULL OR u.id=ANY($2::uuid[]))
            GROUP BY u.id,u.name
            ORDER BY u.name,u.id
            LIMIT 1000`,
-          [p.companyId],
+          // Own scope keeps the full list; it only drives their pickers.
+          [p.companyId, p.scope === "team" ? visibleUsers(p) : null],
         )
       ).rows.map((r: { id: string; name: string; lead_count: number }) => ({
         id: r.id,
@@ -272,7 +280,7 @@ export class SalesService {
         [p.companyId, id],
       )
     ).rows[0];
-    if (!l || (p.scope === "own" && l.owner_user_id !== p.id))
+    if (!l || !canSee(p, l.owner_user_id))
       throw new NotFoundException("Lead not found");
     if (
       l.routing_rule_id &&
@@ -287,8 +295,8 @@ export class SalesService {
       const l = await this.row(c, p, id);
       const related = (
         await c.query(
-          `SELECT x.id,x.public_id AS reference,x.name,x.archived_at FROM tenant.lead_links r JOIN tenant.leads x ON x.company_id=r.company_id AND x.id=CASE WHEN r.lead_id=$2 THEN r.related_id ELSE r.lead_id END WHERE r.company_id=$1 AND (r.lead_id=$2 OR r.related_id=$2) AND ($3::uuid IS NULL OR x.owner_user_id=$3) ORDER BY r.created_at DESC,x.id`,
-          [p.companyId, id, p.scope === "own" ? p.id : null],
+          `SELECT x.id,x.public_id AS reference,x.name,x.archived_at FROM tenant.lead_links r JOIN tenant.leads x ON x.company_id=r.company_id AND x.id=CASE WHEN r.lead_id=$2 THEN r.related_id ELSE r.lead_id END WHERE r.company_id=$1 AND (r.lead_id=$2 OR r.related_id=$2) AND ($3::uuid[] IS NULL OR x.owner_user_id=ANY($3::uuid[])) ORDER BY r.created_at DESC,x.id`,
+          [p.companyId, id, visibleUsers(p)],
         )
       ).rows;
       return {
@@ -402,6 +410,10 @@ export class SalesService {
         throw new ForbiddenException();
       return p.id;
     }
+    // A leader or manager assigns only inside their branch, and cannot leave a
+    // record unowned because they would lose sight of it.
+    if (p.scope === "team" && !canSee(p, id))
+      throw new ForbiddenException("Choose someone in your team");
     if (
       id &&
       !(
@@ -427,7 +439,7 @@ export class SalesService {
         [p.companyId, phone, exclude ?? null, input.email ?? null],
       )
     ).rows;
-    if (p.scope === "own" && matches.some((m) => m.owner_user_id !== p.id))
+    if (matches.some((m) => !canSee(p, m.owner_user_id)))
       throw new ConflictException(
         "An active lead already exists. Contact your company administrator.",
       );
@@ -490,7 +502,8 @@ export class SalesService {
   }
   async project(c: PoolClient, p: Principal, id: string | null | undefined) {
     if (!id) return null;
-    if (!p.permissions.includes("projects.read")) throw new ForbiddenException();
+    if (!p.permissions.includes("projects.read"))
+      throw new ForbiddenException();
     const row = (
       await c.query(
         "SELECT id FROM tenant.projects WHERE company_id=$1 AND id=$2 AND archived_at IS NULL",
@@ -510,7 +523,7 @@ export class SalesService {
     const phone = normalizePhone(input.phone),
       duplicate = await this.duplicate(c, p, phone, input);
     const routed =
-      input.ownerId === undefined && p.scope !== "own"
+      input.ownerId === undefined && !isRestricted(p)
         ? await pickRoute(
             c,
             p.companyId!,
@@ -816,41 +829,53 @@ export class SalesService {
     return rows;
   }
   async bulkAssign(p: Principal, input: BulkAssign) {
-    return this.write(p, "leads.manage", "lead.bulk_assign", input, async (c) => {
-      const rows = await this.bulkRows(c, p, input.items);
-      const owner = await this.owner(c, p, input.ownerId ?? null);
-      for (const [id, old] of rows) {
-        await c.query(
-          `UPDATE tenant.leads SET owner_user_id=$3,assigned_at=CASE WHEN owner_user_id IS DISTINCT FROM $3::uuid THEN CASE WHEN $3::uuid IS NULL THEN NULL ELSE now() END ELSE assigned_at END,routing_rule_id=CASE WHEN owner_user_id IS DISTINCT FROM $3::uuid THEN NULL ELSE routing_rule_id END,routing_attempts=CASE WHEN owner_user_id IS DISTINCT FROM $3::uuid THEN 0 ELSE routing_attempts END,version=version+1,updated_at=now() WHERE company_id=$1 AND id=$2`,
-          [p.companyId, id, owner],
-        );
-        await this.event(c, p, id, "lead.updated", {
-          ownerBefore: old.owner_user_id,
-          ownerAfter: owner,
-          bulk: true,
-        });
-      }
-      return { count: rows.size };
-    });
+    return this.write(
+      p,
+      "leads.manage",
+      "lead.bulk_assign",
+      input,
+      async (c) => {
+        const rows = await this.bulkRows(c, p, input.items);
+        const owner = await this.owner(c, p, input.ownerId ?? null);
+        for (const [id, old] of rows) {
+          await c.query(
+            `UPDATE tenant.leads SET owner_user_id=$3,assigned_at=CASE WHEN owner_user_id IS DISTINCT FROM $3::uuid THEN CASE WHEN $3::uuid IS NULL THEN NULL ELSE now() END ELSE assigned_at END,routing_rule_id=CASE WHEN owner_user_id IS DISTINCT FROM $3::uuid THEN NULL ELSE routing_rule_id END,routing_attempts=CASE WHEN owner_user_id IS DISTINCT FROM $3::uuid THEN 0 ELSE routing_attempts END,version=version+1,updated_at=now() WHERE company_id=$1 AND id=$2`,
+            [p.companyId, id, owner],
+          );
+          await this.event(c, p, id, "lead.updated", {
+            ownerBefore: old.owner_user_id,
+            ownerAfter: owner,
+            bulk: true,
+          });
+        }
+        return { count: rows.size };
+      },
+    );
   }
   async bulkStage(p: Principal, input: BulkStage) {
-    return this.write(p, "leads.manage", "lead.bulk_stage", input, async (c) => {
-      const rows = await this.bulkRows(c, p, input.items);
-      const next = input.stage === "reopen" ? "new" : input.stage;
-      for (const [id, old] of rows) {
-        if (old.stage === next) continue;
-        await c.query(
-          "UPDATE tenant.leads SET stage=$3,stage_changed_at=now(),version=version+1,updated_at=now() WHERE company_id=$1 AND id=$2",
-          [p.companyId, id, next],
-        );
-        await this.event(c, p, id, "lead.stage_changed", {
-          from: old.stage,
-          to: next,
-          bulk: true,
-        });
-      }
-      return { count: rows.size };
-    });
+    return this.write(
+      p,
+      "leads.manage",
+      "lead.bulk_stage",
+      input,
+      async (c) => {
+        const rows = await this.bulkRows(c, p, input.items);
+        const next = input.stage === "reopen" ? "new" : input.stage;
+        for (const [id, old] of rows) {
+          if (old.stage === next) continue;
+          await c.query(
+            "UPDATE tenant.leads SET stage=$3,stage_changed_at=now(),version=version+1,updated_at=now() WHERE company_id=$1 AND id=$2",
+            [p.companyId, id, next],
+          );
+          await this.event(c, p, id, "lead.stage_changed", {
+            from: old.stage,
+            to: next,
+            bulk: true,
+          });
+        }
+        return { count: rows.size };
+      },
+    );
   }
   async bulkStatus(p: Principal, input: BulkStatus) {
     if (!brokerageWorkspace(p)) throw new ForbiddenException();
@@ -945,8 +970,10 @@ export class SalesService {
           stats: boardStages.map((stage) => ({
             stage,
             count: stats.find((r) => r.board_status === stage)?.count ?? 0,
-            saleMinor: stats.find((r) => r.board_status === stage)?.sale_minor ?? "0",
-            unsetCount: stats.find((r) => r.board_status === stage)?.unset_count ?? 0,
+            saleMinor:
+              stats.find((r) => r.board_status === stage)?.sale_minor ?? "0",
+            unsetCount:
+              stats.find((r) => r.board_status === stage)?.unset_count ?? 0,
           })),
           page: q.page,
           limit: q.limit,

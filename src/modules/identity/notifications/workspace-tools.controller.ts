@@ -1,3 +1,4 @@
+import { isRestricted, visibleUsers } from "../../../common/auth/visibility.js";
 import {
   Controller,
   Get,
@@ -142,9 +143,9 @@ export class WorkspaceToolsController {
         if (!p.permissions.includes(permission)) continue;
         const rows = (
           await c.query(
-            `SELECT id,${name} AS name FROM tenant.${table} WHERE company_id=$1 AND ${table === "contracts" ? "status<>'void'" : "archived_at IS NULL"} AND ${name} ILIKE $2${p.scope === "own" && owner ? " AND " + owner + "=$3" : ""} ORDER BY updated_at DESC,id LIMIT 10`,
-            p.scope === "own" && owner
-              ? [p.companyId, pattern, p.id]
+            `SELECT id,${name} AS name FROM tenant.${table} WHERE company_id=$1 AND ${table === "contracts" ? "status<>'void'" : "archived_at IS NULL"} AND ${name} ILIKE $2${isRestricted(p) && owner ? " AND " + owner + "=ANY($3::uuid[])" : ""} ORDER BY updated_at DESC,id LIMIT 10`,
+            isRestricted(p) && owner
+              ? [p.companyId, pattern, visibleUsers(p)]
               : [p.companyId, pattern],
           )
         ).rows;
@@ -179,10 +180,12 @@ export class WorkspaceToolsController {
               ? "status<>'void'"
               : "archived_at IS NULL";
         const args =
-          p.scope === "own" && owner ? [p.companyId, p.id] : [p.companyId];
+          isRestricted(p) && owner
+            ? [p.companyId, visibleUsers(p)]
+            : [p.companyId];
         counts[table] = (
           await c.query(
-            `SELECT count(*)::int AS n FROM tenant.${table} WHERE company_id=$1 AND ${archived}${p.scope === "own" && owner ? " AND " + owner + "=$2" : ""}`,
+            `SELECT count(*)::int AS n FROM tenant.${table} WHERE company_id=$1 AND ${archived}${isRestricted(p) && owner ? " AND " + owner + "=ANY($2::uuid[])" : ""}`,
             args,
           )
         ).rows[0].n;

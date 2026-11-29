@@ -1,3 +1,4 @@
+import { canSee, visibleUsers } from "../../../common/auth/visibility.js";
 import {
   Injectable,
   ConflictException,
@@ -84,6 +85,12 @@ export class ColdCallsService {
         args: [p.companyId] as any[],
         team,
       };
+    if (p.scope === "team" && view !== "mine")
+      return {
+        sql: "cc.owner_user_id=ANY($2::uuid[])",
+        args: [p.companyId, visibleUsers(p)] as any[],
+        team,
+      };
     if (team && view !== "mine")
       return {
         sql: "(cc.owner_user_id=$2 OR EXISTS(SELECT 1 FROM tenant.users member WHERE member.company_id=cc.company_id AND member.id=cc.owner_user_id AND member.team_id=$3 AND member.deleted_at IS NULL))",
@@ -108,7 +115,10 @@ export class ColdCallsService {
     const team = await this.managedTeam(c, p);
     const args: any[] = [p.companyId];
     let where = "";
-    if (p.scope !== "company") {
+    if (p.scope === "team") {
+      args.push(visibleUsers(p));
+      where = " AND u.id=ANY($2::uuid[])";
+    } else if (p.scope !== "company") {
       args.push(p.id);
       where = " AND u.id=$2";
       if (team) {
@@ -175,8 +185,13 @@ export class ColdCallsService {
           : [],
         canAssign:
           p.permissions.includes("leads.manage") &&
-          (p.scope === "company" || !!team),
-        scope: p.scope === "company" ? "company" : team ? "team" : "own",
+          (p.scope === "company" || p.scope === "team" || !!team),
+        scope:
+          p.scope === "company"
+            ? "company"
+            : p.scope === "team" || team
+              ? "team"
+              : "own",
         team: team?.name ?? null,
         timeZone: "Africa/Cairo",
       };
@@ -371,7 +386,11 @@ export class ColdCallsService {
       "cold_call.assign",
       b,
       async (c) => {
-        if (p.scope !== "company" && !(await this.managedTeam(c, p)))
+        if (
+          p.scope !== "company" &&
+          p.scope !== "team" &&
+          !(await this.managedTeam(c, p))
+        )
           throw new ForbiddenException(
             "Only company management or the current team lead can assign cold calls",
           );
@@ -612,9 +631,8 @@ export class ColdCallsService {
           !r.leadId &&
           !!r.ownerId &&
           !["wrong_number", "not_interested"].includes(r.outcome) &&
-          (p.scope === "company" || r.ownerId === p.id),
-        canOpenLead:
-          !!r.leadId && (p.scope === "company" || r.leadOwnerId === p.id),
+          canSee(p, r.ownerId),
+        canOpenLead: !!r.leadId && canSee(p, r.leadOwnerId),
       }));
       return {
         items,
@@ -736,7 +754,7 @@ export class ColdCallsService {
       b,
       async (c) => {
         const row = await this.row(c, p, id, true);
-        if (p.scope !== "company" && row.owner_user_id !== p.id)
+        if (!canSee(p, row.owner_user_id))
           throw new ForbiddenException(
             "Only the assigned salesperson can convert this contact",
           );

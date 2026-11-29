@@ -1,3 +1,4 @@
+import { canSee, visibleUsers } from "../../../common/auth/visibility.js";
 import {
   allowedProjects,
   clientProjectSql,
@@ -88,8 +89,7 @@ export class CalendarService {
       (office
         ? row.lead_id !== null ||
           (members !== null && !members.includes(row.owner_user_id))
-        : !!row.office_client_id ||
-          (p.scope === "own" && row.owner_user_id !== p.id))
+        : !!row.office_client_id || !canSee(p, row.owner_user_id))
     )
       throw new NotFoundException("Event not found");
     return office
@@ -134,23 +134,23 @@ export class CalendarService {
     return this.db.tenant(p.companyId!, async (c) => ({
       owners: (
         await c.query(
-          "SELECT id,name FROM tenant.users WHERE company_id=$1 AND status='active' AND deleted_at IS NULL AND role_id IN(SELECT id FROM tenant.roles WHERE company_id=$1 AND 'leads.read'=ANY(permissions)) ORDER BY name,id LIMIT 1000",
-          [p.companyId],
+          "SELECT id,name FROM tenant.users WHERE company_id=$1 AND status='active' AND deleted_at IS NULL AND role_id IN(SELECT id FROM tenant.roles WHERE company_id=$1 AND 'leads.read'=ANY(permissions)) AND ($2::uuid[] IS NULL OR id=ANY($2::uuid[])) ORDER BY name,id LIMIT 1000",
+          [p.companyId, p.scope === "team" ? visibleUsers(p) : null],
         )
       ).rows,
       contacts: p.permissions.includes("contacts.read")
         ? (
             await c.query(
-              "SELECT id,public_id AS reference,name FROM tenant.contacts WHERE company_id=$1 AND archived_at IS NULL ORDER BY created_at DESC,id LIMIT 1000",
-              [p.companyId],
+              "SELECT id,public_id AS reference,name FROM tenant.contacts WHERE company_id=$1 AND archived_at IS NULL AND ($2::uuid[] IS NULL OR owner_user_id=ANY($2::uuid[])) ORDER BY created_at DESC,id LIMIT 1000",
+              [p.companyId, visibleUsers(p)],
             )
           ).rows
         : [],
       leads: p.permissions.includes("leads.read")
         ? (
             await c.query(
-              "SELECT id,public_id AS reference,name FROM tenant.leads WHERE company_id=$1 AND archived_at IS NULL ORDER BY created_at DESC,id LIMIT 1000",
-              [p.companyId],
+              "SELECT id,public_id AS reference,name FROM tenant.leads WHERE company_id=$1 AND archived_at IS NULL AND ($2::uuid[] IS NULL OR owner_user_id=ANY($2::uuid[])) ORDER BY created_at DESC,id LIMIT 1000",
+              [p.companyId, visibleUsers(p)],
             )
           ).rows
         : [],
@@ -318,8 +318,8 @@ export class CalendarService {
       if (
         !(
           await c.query(
-            "SELECT id FROM tenant.leads WHERE company_id=$1 AND id=$2 AND archived_at IS NULL",
-            [p.companyId, b.leadId],
+            "SELECT id FROM tenant.leads WHERE company_id=$1 AND id=$2 AND archived_at IS NULL AND ($3::uuid[] IS NULL OR owner_user_id=ANY($3::uuid[]))",
+            [p.companyId, b.leadId, visibleUsers(p)],
           )
         ).rowCount
       )
@@ -327,7 +327,7 @@ export class CalendarService {
           "Choose an active lead from this company",
         );
     }
-    if (!office && p.scope === "own" && b.ownerId && b.ownerId !== p.id)
+    if (!office && b.ownerId && !canSee(p, b.ownerId))
       throw new ForbiddenException();
     if (
       b.ownerId &&

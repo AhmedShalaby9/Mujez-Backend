@@ -1,3 +1,8 @@
+import {
+  canSee,
+  isRestricted,
+  visibleUsers,
+} from "../../../common/auth/visibility.js";
 import { requireTenantFeature } from "../../../common/auth/tenant-features.js";
 import {
   Injectable,
@@ -96,7 +101,7 @@ export class CommissionsService {
         [p.companyId, id],
       )
     ).rows[0];
-    if (!m || (p.scope === "own" && m.contract_owner_id !== p.id))
+    if (!m || !canSee(p, m.contract_owner_id))
       throw new NotFoundException("Commission not found");
     return m;
   }
@@ -154,10 +159,10 @@ export class CommissionsService {
         ).rows;
         const summary = (
           await c.query(
-            p.scope === "own"
-              ? "SELECT m.status,sum(m.gross_minor)::text AS amount FROM tenant.commissions m JOIN tenant.contracts c ON c.company_id=m.company_id AND c.id=m.contract_id WHERE m.company_id=$1 AND c.owner_id=$2 GROUP BY m.status"
+            isRestricted(p)
+              ? "SELECT m.status,sum(m.gross_minor)::text AS amount FROM tenant.commissions m JOIN tenant.contracts c ON c.company_id=m.company_id AND c.id=m.contract_id WHERE m.company_id=$1 AND c.owner_id=ANY($2::uuid[]) GROUP BY m.status"
               : "SELECT status,sum(gross_minor)::text AS amount FROM tenant.commissions WHERE company_id=$1 GROUP BY status",
-            p.scope === "own" ? [p.companyId, p.id] : [p.companyId],
+            isRestricted(p) ? [p.companyId, visibleUsers(p)] : [p.companyId],
           )
         ).rows;
         return {
