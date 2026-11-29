@@ -413,3 +413,37 @@ test("the owner and Sales Admins are notified about every deal step", async () =
     [primary, extra].sort(),
   );
 });
+
+test("a contract file is required to become contracted", async () => {
+  h.state.principal = owner;
+  const file = (kind) => ({
+    kind,
+    fileName: kind + ".pdf",
+    mimeType: "application/pdf",
+    data: Buffer.from("%PDF-1.4").toString("base64"),
+  });
+  const refused = await h.post(
+    "brokerage/deals",
+    deal({ status: "contracted", documents: [file("reservation")] }),
+    400,
+  );
+  assert.match(refused.body.message, /contract document/);
+  const open = (
+    await h.post(
+      "brokerage/deals",
+      deal({ status: "reservation", documents: [file("reservation")] }),
+    )
+  ).body;
+  const move = (version, documents, status = 201) =>
+    h.post(
+      "brokerage/deals/" + open.id + "/update",
+      { ...deal({ status: "contracted", documents }), version },
+      status,
+    );
+  await move(open.version, [], 400);
+  await move(open.version, [file("id_copy")], 400);
+  const contracted = (await move(open.version, [file("contract")])).body;
+  assert.equal(contracted.status, "contracted");
+  // Already contracted: later edits need no further file.
+  await move(contracted.version, []);
+});
