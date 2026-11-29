@@ -12,6 +12,7 @@ import { SalesService } from "../../sales/leads/sales.service.js";
 import { sanitizeAudit } from "../../../infrastructure/outbox/audit-sanitize.js";
 import { taskDate } from "../../sales/tasks/tasks.service.js";
 import type { CompanyAuditQuery, CompanyAuditExport } from "./audit.dto.js";
+import { auditNames } from "./audit-names.js";
 const SELECT = `SELECT a.*,a.at::text AS cursor_at,u.name AS actor_name FROM tenant.audit_logs a LEFT JOIN tenant.users u ON u.company_id=a.company_id AND u.id=a.actor_user_id`;
 export function companyAuditDto(a: any) {
   return {
@@ -181,6 +182,7 @@ export class CompanyAuditService {
           last = items.at(-1);
         return {
           items: items.map(companyAuditDto),
+          names: await auditNames(c, p.companyId!, items),
           total,
           nextCursor:
             rows.length > q.limit
@@ -269,7 +271,10 @@ export class CompanyAuditService {
         ])
       ).rows[0];
       if (!row) throw new NotFoundException("Audit entry not found");
-      return companyAuditDto(row);
+      return {
+        ...companyAuditDto(row),
+        names: await auditNames(c, p.companyId!, [row]),
+      };
     });
   }
 }
