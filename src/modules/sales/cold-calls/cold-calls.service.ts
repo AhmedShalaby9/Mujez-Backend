@@ -110,7 +110,15 @@ export class ColdCallsService {
     await this.sales.access(p, "leads.read");
     return this.db.tenant(p.companyId!, async (c) => {
       const team = await this.managedTeam(c, p);
+      const scope = await this.scope(c, p);
       return {
+        // Sources of the contacts this user can see, for the list filter.
+        sources: (
+          await c.query(
+            `SELECT DISTINCT cc.source FROM tenant.cold_calls cc WHERE cc.company_id=$1 AND ${scope.sql} AND cc.source<>'' ORDER BY cc.source LIMIT 500`,
+            scope.args,
+          )
+        ).rows.map((r) => r.source as string),
         owners: p.permissions.includes("leads.manage")
           ? await this.allowedOwners(c, p)
           : [],
@@ -168,6 +176,7 @@ export class ColdCallsService {
           id: r.id,
           name: r.name,
           phone: r.phone,
+          source: r.source,
           ownerId: r.owner_user_id,
           leadId: r.lead_id,
           version: r.version,
@@ -372,6 +381,10 @@ export class ColdCallsService {
         )
       ).rows[0];
       const where = [...base];
+      if (q.source) {
+        args.push(q.source);
+        where.push("cc.source=$" + args.length);
+      }
       if (q.q) {
         args.push("%" + q.q + "%");
         where.push(
@@ -417,7 +430,7 @@ export class ColdCallsService {
         ).rows[0].n;
       const items = (
         await c.query(
-          `SELECT cc.id,cc.name,cc.phone,cc.owner_user_id AS "ownerId",u.name AS owner,cc.lead_id AS "leadId",cc.version,cc.created_at AS "createdAt",cc.outcome,cc.last_called_at AS "lastCalledAt",cc.follow_up_at AS "followUpAt",(cc.follow_up_at<=now() AND cc.lead_id IS NULL) AS "callbackDue",l.owner_user_id AS "leadOwnerId" FROM tenant.cold_calls cc JOIN tenant.users u ON u.company_id=cc.company_id AND u.id=cc.owner_user_id LEFT JOIN tenant.leads l ON l.company_id=cc.company_id AND l.id=cc.lead_id WHERE ${sql} ORDER BY (cc.follow_up_at IS NOT NULL AND cc.lead_id IS NULL) DESC,cc.follow_up_at ASC NULLS LAST,cc.created_at DESC,cc.id LIMIT $${args.length + 1} OFFSET $${args.length + 2}`,
+          `SELECT cc.id,cc.name,cc.phone,cc.source,cc.owner_user_id AS "ownerId",u.name AS owner,cc.lead_id AS "leadId",cc.version,cc.created_at AS "createdAt",cc.outcome,cc.last_called_at AS "lastCalledAt",cc.follow_up_at AS "followUpAt",(cc.follow_up_at<=now() AND cc.lead_id IS NULL) AS "callbackDue",l.owner_user_id AS "leadOwnerId" FROM tenant.cold_calls cc JOIN tenant.users u ON u.company_id=cc.company_id AND u.id=cc.owner_user_id LEFT JOIN tenant.leads l ON l.company_id=cc.company_id AND l.id=cc.lead_id WHERE ${sql} ORDER BY (cc.follow_up_at IS NOT NULL AND cc.lead_id IS NULL) DESC,cc.follow_up_at ASC NULLS LAST,cc.created_at DESC,cc.id LIMIT $${args.length + 1} OFFSET $${args.length + 2}`,
           [...args, q.limit, (q.page - 1) * q.limit],
         )
       ).rows.map((r) => ({
@@ -510,8 +523,8 @@ export class ColdCallsService {
           );
         for (const r of valid)
           await c.query(
-            "INSERT INTO tenant.cold_calls(company_id,name,phone,owner_user_id,created_by) VALUES($1,$2,$3,$4,$5)",
-            [p.companyId, r.name, r.phone, owner, p.id],
+            "INSERT INTO tenant.cold_calls(company_id,name,phone,owner_user_id,created_by,source) VALUES($1,$2,$3,$4,$5,$6)",
+            [p.companyId, r.name, r.phone, owner, p.id, b.source ?? ""],
           );
         const result = {
           imported: valid.length,
@@ -527,7 +540,12 @@ export class ColdCallsService {
           action: "cold_calls.imported",
           resourceType: "cold_call_import",
           resourceId: b.requestId,
-          after: { ...result, errors: undefined, fileHash: data.hash },
+          after: {
+            ...result,
+            errors: undefined,
+            fileHash: data.hash,
+            source: b.source ?? "",
+          },
           payload: { imported: valid.length },
         });
         return result;

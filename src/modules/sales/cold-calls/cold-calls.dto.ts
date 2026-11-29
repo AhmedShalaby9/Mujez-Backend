@@ -1,5 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from "@nestjs/swagger";
-import { Type } from "class-transformer";
+import { Transform, Type } from "class-transformer";
 import {
   IsIn,
   IsInt,
@@ -35,6 +35,11 @@ export class ColdQuery {
   @IsOptional() @IsIn(CALL_OUTCOMES) @ApiPropertyOptional() outcome?: string;
   @IsOptional() @IsString() @MaxLength(100) @ApiPropertyOptional() q?: string;
   @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  @ApiPropertyOptional()
+  source?: string;
+  @IsOptional()
   @IsIn(["pending", "open", "closed", "converted", "all"])
   @ApiPropertyOptional()
   status?: string;
@@ -53,6 +58,14 @@ export class ColdQuery {
 }
 export class ColdImport extends SalesRequest {
   @IsOptional() @IsUUID() @ApiPropertyOptional() ownerId?: string;
+  @IsOptional()
+  @Transform(({ value }) => (typeof value === "string" ? value.trim() : value))
+  @IsString()
+  @MaxLength(120)
+  @ApiPropertyOptional({
+    description: "Where this list came from; saved on every imported contact",
+  })
+  source?: string;
   @Type(() => Number)
   @IsInt()
   @Min(1)

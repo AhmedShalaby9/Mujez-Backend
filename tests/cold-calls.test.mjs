@@ -244,3 +244,41 @@ test("own-scope users cannot read or convert another agent records or assign the
   h.state.principal = { ...p, permissions: ["leads.read"] };
   await upload("preview", data, {}, 403);
 });
+
+test("the source typed at upload is saved on each contact, listed and filterable", async () => {
+  const list = async (query = "") =>
+    (await h.get("cold-calls?status=all&limit=100" + query)).body.items;
+  await upload(
+    "import",
+    "name,phone\nSource One,01099990001\nSource Two,01099990002\n",
+    { requestId: randomUUID(), source: "  معرض العقارات 2026  " },
+  );
+  await upload("import", "name,phone\nNo Source,01099990003\n", {
+    requestId: randomUUID(),
+  });
+  await upload(
+    "import",
+    "name,phone\nToo Long,01099990004\n",
+    { requestId: randomUUID(), source: "x".repeat(121) },
+    400,
+  );
+  const found = await list(
+    "&source=" + encodeURIComponent("معرض العقارات 2026"),
+  );
+  assert.deepEqual(found.map((r) => r.name).sort(), [
+    "Source One",
+    "Source Two",
+  ]);
+  assert.equal(found[0].source, "معرض العقارات 2026");
+  assert.equal((await list()).find((r) => r.name === "No Source").source, "");
+  assert.deepEqual((await h.get("cold-calls/options")).body.sources, [
+    "معرض العقارات 2026",
+  ]);
+  assert.equal(
+    (await h.get(`cold-calls/${found[0].id}/history`)).body.item.source,
+    "معرض العقارات 2026",
+  );
+  // Another company never sees these sources.
+  h.state.principal = other;
+  assert.deepEqual((await h.get("cold-calls/options")).body.sources, []);
+});
