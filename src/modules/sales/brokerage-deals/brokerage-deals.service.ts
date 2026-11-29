@@ -185,6 +185,14 @@ function dto(r: any) {
     updatedAt: r.updated_at,
   };
 }
+/** Creation date windows, by Cairo calendar day. */
+const DAY = "(d.created_at AT TIME ZONE 'Africa/Cairo')::date";
+const TODAY = "(now() AT TIME ZONE 'Africa/Cairo')::date";
+const PERIOD = {
+  month: `${DAY}>=date_trunc('month',${TODAY})::date`,
+  year: `${DAY}>=date_trunc('year',${TODAY})::date`,
+  last_year: `${DAY}>=(date_trunc('year',${TODAY})-interval '1 year')::date AND ${DAY}<date_trunc('year',${TODAY})::date`,
+};
 const SELECT = `SELECT d.*,d.unit_value_minor::text AS unit_value_minor,l.name AS lead_name,l.owner_user_id AS lead_owner_id,a.name AS agent_name,a.team_id AS agent_team_id,dev.name AS developer_name,pj.name AS project_name FROM tenant.brokerage_deals d JOIN tenant.leads l ON l.company_id=d.company_id AND l.id=d.lead_id JOIN tenant.users a ON a.company_id=d.company_id AND a.id=d.agent_id JOIN tenant.brokerage_developers dev ON dev.company_id=d.company_id AND dev.id=d.developer_id JOIN tenant.projects pj ON pj.company_id=d.company_id AND pj.id=d.project_id`;
 
 @Injectable()
@@ -403,11 +411,9 @@ export class BrokerageDealsService {
       const where = ["d.company_id=$1"];
       const own = ownWhere(p, args, "d.agent_id");
       if (own) where.push(own);
-      const scopeArgs = [...args],
-        scopeWhere = where.join(" AND ");
-      if (q.status) {
-        args.push(q.status);
-        where.push(`d.status=$${args.length}`);
+      if (q.mine) {
+        args.push(p.id);
+        where.push(`d.agent_id=$${args.length}`);
       }
       if (q.approval) {
         args.push(q.approval);
@@ -440,6 +446,21 @@ export class BrokerageDealsService {
           `(d.client_name ILIKE $${args.length} OR d.client_phone ILIKE $${args.length} OR pj.name->>'en' ILIKE $${args.length} OR l.name->>'en' ILIKE $${args.length} OR l.name->>'ar' ILIKE $${args.length})`,
         );
       }
+      // Status and period are faceted: each one's counts ignore its own filter.
+      const statuses = q.statuses
+        ? q.statuses.split(",")
+        : q.status
+          ? [q.status]
+          : [];
+      const statusSql = (list: any[]) => {
+        list.push(statuses);
+        return `d.status=ANY($${list.length}::text[])`;
+      };
+      const period = q.period ? PERIOD[q.period as keyof typeof PERIOD] : null;
+      const base = [...where],
+        baseArgs = [...args];
+      if (statuses.length) where.push(statusSql(args));
+      if (period) where.push(period);
       const condition = where.join(" AND ");
       const count = (
         await c.query(
@@ -455,14 +476,25 @@ export class BrokerageDealsService {
           [...args, q.limit, (q.page - 1) * q.limit],
         )
       ).rows;
+      const from = `FROM tenant.brokerage_deals d JOIN tenant.projects pj ON pj.company_id=d.company_id AND pj.id=d.project_id JOIN tenant.leads l ON l.company_id=d.company_id AND l.id=d.lead_id`;
+      const byStatus = period ? [...base, period] : base;
       const counts = (
         await c.query(
-          `SELECT status,count(*)::int AS n FROM tenant.brokerage_deals d WHERE ${scopeWhere} GROUP BY status`,
-          scopeArgs,
+          `SELECT d.status,count(*)::int AS n ${from} WHERE ${byStatus.join(" AND ")} GROUP BY d.status`,
+          baseArgs,
         )
       ).rows;
       const summary = Object.fromEntries(counts.map((x) => [x.status, x.n]));
-      return { items: rows.map(dto), total: count, summary };
+      const periodArgs = [...baseArgs],
+        byPeriod = [...base];
+      if (statuses.length) byPeriod.push(statusSql(periodArgs));
+      const periods = (
+        await c.query(
+          `SELECT count(*) FILTER(WHERE ${PERIOD.month})::int AS month,count(*) FILTER(WHERE ${PERIOD.year})::int AS year,count(*) FILTER(WHERE ${PERIOD.last_year})::int AS "lastYear" ${from} WHERE ${byPeriod.join(" AND ")}`,
+          periodArgs,
+        )
+      ).rows[0];
+      return { items: rows.map(dto), total: count, summary, periods };
     });
   }
   async detail(p: Principal, id: string) {
