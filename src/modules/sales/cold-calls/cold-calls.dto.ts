@@ -26,6 +26,10 @@ export const CALL_OUTCOMES = [
   "callback",
 ] as const;
 export class ColdQuery {
+  @IsOptional()
+  @IsIn(["unassigned"])
+  @ApiPropertyOptional()
+  assignment?: string;
   @IsOptional() @IsIn(["mine", "all"]) @ApiPropertyOptional() view?: string;
   @IsOptional()
   @IsIn(["all", "due", "today", "upcoming", "scheduled"])
@@ -57,6 +61,10 @@ export class ColdQuery {
   limit = 50;
 }
 export class ColdImport extends SalesRequest {
+  @IsOptional()
+  @IsIn(["true"])
+  @ApiPropertyOptional({ description: "Leave the contacts unassigned" })
+  unassigned?: string;
   @IsOptional() @IsUUID() @ApiPropertyOptional() ownerId?: string;
   @IsOptional()
   @Transform(({ value }) => (typeof value === "string" ? value.trim() : value))
@@ -80,6 +88,10 @@ export class ColdImport extends SalesRequest {
   phoneColumn!: number;
 }
 export class ColdPreview {
+  @IsOptional()
+  @IsIn(["true"])
+  @ApiPropertyOptional({ description: "Leave the contacts unassigned" })
+  unassigned?: string;
   @IsOptional() @IsUUID() @ApiPropertyOptional() ownerId?: string;
   @Type(() => Number)
   @IsInt()
@@ -141,6 +153,29 @@ export class ColdAssignItem {
 }
 export class ColdAssignment extends SalesRequest {
   @IsUUID() @ApiProperty() ownerId!: string;
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(100)
+  @ValidateNested({ each: true })
+  @Type(() => ColdAssignItem)
+  @ApiProperty({ type: [ColdAssignItem], maxItems: 100 })
+  items!: ColdAssignItem[];
+}
+export class ColdDistribution extends SalesRequest {
+  @IsString() @MinLength(1) @MaxLength(120) @ApiProperty() source!: string;
+  @IsOptional() @IsUUID() @ApiPropertyOptional() ownerId?: string;
+  @IsOptional()
+  @IsUUID()
+  @ApiPropertyOptional({ description: "Hands the contacts to the team leader" })
+  teamId?: string;
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(365)
+  @ApiPropertyOptional({ default: 1 })
+  days?: number;
+}
+export class ColdRevoke extends SalesRequest {
   @IsArray()
   @ArrayMinSize(1)
   @ArrayMaxSize(100)
