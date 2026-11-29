@@ -1,0 +1,287 @@
+import { test, before, after, afterEach } from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { tenantHarness } from "./tenant-harness.mjs";
+import { SessionService } from "../dist/common/auth/session.service.js";
+import { runColdCallSweep } from "../dist/modules/sales/cold-calls/cold-call-expiry.js";
+
+let h, owner, other, leader, advisor, senior, solo, team;
+let seq = 0;
+const b = (x) => ({ requestId: randomUUID(), ...x });
+async function employee(name, role) {
+  const invite = (
+    await h.post("team/invite", { name, email: name + "@dist.test", role })
+  ).body;
+  await h.post(
+    "team/activate",
+    { token: invite.token, password: "distribution-fixture-password" },
+    200,
+  );
+  const account = (
+    await h.db.query(
+      "SELECT * FROM platform.company_employee_accounts WHERE id=$1",
+      [invite.accountId],
+    )
+  ).rows[0];
+  return new SessionService(h.database, {
+    consume: async () => true,
+  }).employeeProfile(account);
+}
+async function upload(source, count, fields = {}, status = 201) {
+  const rows = Array.from(
+    { length: count },
+    () => `Contact ${++seq},+1202557${String(seq).padStart(4, "0")}`,
+  );
+  let r = h
+    .api()
+    .post("/api/v1/cold-calls/import")
+    .set("Origin", h.origin)
+    .set("Cookie", "__Host-mujez_session=" + "a".repeat(64));
+  for (const [k, v] of Object.entries({
+    requestId: randomUUID(),
+    nameColumn: 1,
+    phoneColumn: 2,
+    source,
+    ...fields,
+  }))
+    r = r.field(k, v);
+  return r
+    .attach("file", Buffer.from("name,phone\n" + rows.join("\n")), {
+      filename: "list.csv",
+      contentType: "text/csv",
+    })
+    .expect(status);
+}
+const list = async (query = "") =>
+  (await h.get("cold-calls?status=all&limit=100" + query)).body.items;
+const bySource = async (source) =>
+  (await list("&source=" + encodeURIComponent(source))).sort((a, z) =>
+    a.name.localeCompare(z.name, "en", { numeric: true }),
+  );
+const history = async (id) =>
+  (await h.get(`cold-calls/${id}/history`)).body.history;
+const expire = (source) =>
+  h.db.query(
+    "UPDATE tenant.cold_calls SET assignment_expires_at=now()-interval '1 minute' WHERE source=$1 AND assignment_expires_at IS NOT NULL",
+    [source],
+  );
+
+before(async () => {
+  h = await tenantHarness();
+  [owner, other] = h.principals;
+  owner.permissions.push("team.read", "team.manage");
+  leader = await employee("Leader", "team_leader");
+  advisor = await employee("Advisor", "property_advisor");
+  senior = await employee("Senior", "senior");
+  solo = await employee("Solo", "property_consultant");
+  team = (
+    await h.post("team/groups", {
+      name: "Distribution team",
+      leadUserId: leader.id,
+      memberUserIds: [leader.id, advisor.id, senior.id],
+    })
+  ).body;
+});
+after(async () => h?.close());
+afterEach(() => {
+  h.state.principal = owner;
+});
+
+test("uploads accept an assignee together with a long Arabic source, or stay unassigned", async () => {
+  const long = "م".repeat(120);
+  await upload(long, 1, { ownerId: solo.id });
+  assert.equal((await bySource(long))[0].ownerId, solo.id);
+  await upload("Pool", 3, { unassigned: "true" });
+  const pool = await bySource("Pool");
+  assert.deepEqual(
+    pool.map((r) => r.ownerId),
+    [null, null, null],
+  );
+  assert.equal(pool[0].canConvert, false);
+  assert.equal((await list("&assignment=unassigned")).length, 3);
+  // Waiting contacts are visible to managers only.
+  h.state.principal = solo;
+  assert.equal((await bySource("Pool")).length, 0);
+  h.state.principal = {
+    ...solo,
+    role: "sales_manager",
+    roles: ["sales_manager"],
+    scope: "company",
+  };
+  assert.equal((await bySource("Pool")).length, 0);
+  h.state.principal = other;
+  assert.equal((await bySource("Pool")).length, 0);
+});
+
+test("only the admin or a Sales Admin distributes a source, once, for the chosen days", async () => {
+  await upload("Fair", 4, { unassigned: "true" });
+  for (const user of [solo, leader]) {
+    h.state.principal = user;
+    await h.post(
+      "cold-calls/distribute",
+      b({ source: "Fair", ownerId: solo.id }),
+      403,
+    );
+  }
+  h.state.principal = owner;
+  await h.post("cold-calls/distribute", b({ source: "Fair" }), 400);
+  await h.post(
+    "cold-calls/distribute",
+    b({ source: "Fair", ownerId: solo.id, teamId: team.id }),
+    400,
+  );
+  await h.post(
+    "cold-calls/distribute",
+    b({ source: "Fair", ownerId: solo.id, days: 0 }),
+    400,
+  );
+  const options = (await h.get("cold-calls/options")).body;
+  assert.equal(options.canDistribute, true);
+  assert.equal(
+    options.distributable.find((s) => s.source === "Fair").available,
+    4,
+  );
+  assert.equal(options.teams[0].leadName, "Leader");
+  h.state.principal = {
+    ...solo,
+    roles: ["property_consultant", "sales_admin"],
+    scope: "company",
+  };
+  const request = b({ source: "Fair", ownerId: solo.id });
+  const done = (await h.post("cold-calls/distribute", request)).body;
+  assert.equal(done.assigned, 4);
+  const hours = (Date.parse(done.expiresAt) - Date.now()) / 3600000;
+  assert.ok(hours > 23.9 && hours <= 24.1, "default is one day");
+  assert.deepEqual((await h.post("cold-calls/distribute", request)).body, done);
+  await h.post(
+    "cold-calls/distribute",
+    b({ source: "Fair", ownerId: advisor.id }),
+    409,
+  );
+  const [first] = await bySource("Fair");
+  const [entry] = await history(first.id);
+  assert.equal(entry.kind, "assigned");
+  assert.equal(entry.details.distribution, true);
+});
+
+test("when the period ends only untouched, unanswered and busy contacts are released", async () => {
+  await upload("Expo", 6, { unassigned: "true" });
+  await h.post(
+    "cold-calls/distribute",
+    b({ source: "Expo", ownerId: solo.id, days: 3 }),
+  );
+  const rows = await bySource("Expo");
+  h.state.principal = solo;
+  const call = (row, outcome, more = {}) =>
+    h.post(`cold-calls/${row.id}/calls`, b({ version: 1, outcome, ...more }));
+  const future = (
+    await h.db.query(
+      `SELECT to_char((now() AT TIME ZONE 'Africa/Cairo')+interval '5 days','YYYY-MM-DD"T"HH24:MI') AS v`,
+    )
+  ).rows[0].v;
+  await call(rows[1], "no_answer");
+  await call(rows[2], "busy");
+  await call(rows[3], "interested");
+  await call(rows[4], "callback", { followUpAt: future });
+  await call(rows[5], "no_answer", { followUpAt: future });
+  // Nothing happens before the period ends.
+  assert.equal((await runColdCallSweep(h.database)).released, 0);
+  await expire("Expo");
+  const swept = await runColdCallSweep(h.database);
+  assert.deepEqual(swept, { released: 3, failed: 0 });
+  assert.equal((await runColdCallSweep(h.database)).released, 0);
+  assert.deepEqual(
+    (await bySource("Expo")).map((r) => r.name),
+    [rows[3], rows[4], rows[5]].map((r) => r.name),
+  );
+  h.state.principal = owner;
+  const after = await bySource("Expo");
+  assert.deepEqual(
+    after.map((r) => r.ownerId),
+    [null, null, null, solo.id, solo.id, solo.id],
+  );
+  assert.ok(after.every((r) => r.assignmentExpiresAt === null));
+  const [entry] = await history(rows[0].id);
+  assert.equal(entry.kind, "unassigned");
+  assert.equal(entry.actor, null);
+  assert.equal(entry.details.reason, "expired");
+});
+
+test("expired contacts are released on read even before the worker runs", async () => {
+  await upload("Lazy", 1, { unassigned: "true" });
+  await h.post(
+    "cold-calls/distribute",
+    b({ source: "Lazy", ownerId: solo.id }),
+  );
+  await expire("Lazy");
+  h.state.principal = solo;
+  assert.equal((await bySource("Lazy")).length, 0);
+});
+
+test("a team's contacts go to its leader, who passes them on without changing the period", async () => {
+  await upload("Team source", 2, { unassigned: "true" });
+  await h.post(
+    "cold-calls/distribute",
+    b({ source: "Team source", teamId: team.id, days: 2 }),
+  );
+  let rows = await bySource("Team source");
+  assert.deepEqual(
+    rows.map((r) => r.ownerId),
+    [leader.id, leader.id],
+  );
+  const ends = rows[0].assignmentExpiresAt;
+  h.state.principal = leader;
+  const options = (await h.get("cold-calls/options")).body;
+  assert.equal(options.canAssign, true);
+  assert.equal(options.canDistribute, false);
+  for (const member of [advisor, senior])
+    assert.ok(options.owners.some((o) => o.id === member.id));
+  assert.ok(!options.owners.some((o) => o.id === solo.id));
+  await h.post(
+    "cold-calls/assign",
+    b({ ownerId: advisor.id, items: [{ id: rows[0].id, version: 1 }] }),
+  );
+  rows = await bySource("Team source");
+  assert.equal(rows[0].ownerId, advisor.id);
+  assert.equal(rows[0].assignmentExpiresAt, ends);
+});
+
+test("a manager's assignment has no end and lasts until revoked", async () => {
+  await upload("Manual", 1, { unassigned: "true" });
+  await h.post(
+    "cold-calls/distribute",
+    b({ source: "Manual", ownerId: solo.id }),
+  );
+  let [row] = await bySource("Manual");
+  // Assigning the same person makes a timed assignment permanent.
+  await h.post(
+    "cold-calls/assign",
+    b({ ownerId: solo.id, items: [{ id: row.id, version: row.version }] }),
+  );
+  [row] = await bySource("Manual");
+  assert.equal(row.assignmentExpiresAt, null);
+  await runColdCallSweep(h.database);
+  assert.equal((await bySource("Manual"))[0].ownerId, solo.id);
+  h.state.principal = leader;
+  await h.post(
+    "cold-calls/revoke",
+    b({ items: [{ id: row.id, version: row.version }] }),
+    403,
+  );
+  h.state.principal = owner;
+  const revoked = (
+    await h.post(
+      "cold-calls/revoke",
+      b({ items: [{ id: row.id, version: row.version }] }),
+    )
+  ).body;
+  assert.equal(revoked.revoked, 1);
+  [row] = await bySource("Manual");
+  assert.equal(row.ownerId, null);
+  assert.equal((await history(row.id))[0].details.reason, "revoked");
+  await h.post(
+    `cold-calls/${row.id}/convert`,
+    b({ version: row.version, segment: "res", want: "Villa" }),
+    409,
+  );
+});

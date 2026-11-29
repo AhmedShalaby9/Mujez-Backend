@@ -236,11 +236,35 @@ test("own-scope users cannot read or convert another agent records or assign the
     b({ version: 0, segment: "res", want: "Villa" }),
     404,
   );
-  await upload("preview", data, { ownerId: p.id }, 403);
-  const own = (await upload("import", "name,phone\nOwn,01212345670", b({})))
-    .body;
+  // A salesperson works their contacts but cannot upload lists.
+  assert.equal((await h.get("cold-calls/options")).body.canImport, false);
+  await upload("columns", data, {}, 403);
+  await upload("preview", data, {}, 403);
+  await upload("import", "name,phone\nOwn,01212345670", b({}), 403);
+  await h.get("cold-calls/template", 403);
+  for (const role of ["team_lead", "sales_manager", "head_of_sales"]) {
+    h.state.principal = { ...principal, role, roles: [role], scope: "company" };
+    await upload("preview", data, {}, 403);
+  }
+  // A Sales Admin can, including as an additional role.
+  h.state.principal = {
+    ...principal,
+    roles: ["agent", "sales_admin"],
+    scope: "company",
+  };
+  assert.equal((await h.get("cold-calls/options")).body.canImport, true);
+  await h.get("cold-calls/template");
+  const own = (
+    await upload("import", "name,phone\nOwn,01212345670", {
+      ...b({}),
+      ownerId: id,
+    })
+  ).body;
   assert.equal(own.imported, 1);
+  h.state.principal = principal;
   assert.equal((await h.get("cold-calls")).body.items[0].ownerId, id);
+  h.state.principal = p;
+  assert.equal((await h.get("cold-calls/options")).body.canImport, true);
   h.state.principal = { ...p, permissions: ["leads.read"] };
   await upload("preview", data, {}, 403);
 });

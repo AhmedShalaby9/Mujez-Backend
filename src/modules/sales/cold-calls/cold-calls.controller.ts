@@ -36,6 +36,8 @@ import {
   ColdNote,
   ColdFollowUp,
   ColdAssignment,
+  ColdDistribution,
+  ColdRevoke,
 } from "./cold-calls.dto.js";
 @Controller("api/v1/cold-calls")
 @RequireAccess(["company_admin", "company_user"], "leads.read")
@@ -87,6 +89,16 @@ export class ColdCallsController {
   assign(@Req() r: AuthRequest, @Body() b: ColdAssignment) {
     return this.s.assign(r.principal, b);
   }
+  @Post("distribute")
+  @RequireAccess(["company_admin", "company_user"], "leads.manage")
+  distribute(@Req() r: AuthRequest, @Body() b: ColdDistribution) {
+    return this.s.distribute(r.principal, b);
+  }
+  @Post("revoke")
+  @RequireAccess(["company_admin", "company_user"], "leads.manage")
+  revoke(@Req() r: AuthRequest, @Body() b: ColdRevoke) {
+    return this.s.revoke(r.principal, b);
+  }
   @ApiProduces(
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
   )
@@ -96,7 +108,7 @@ export class ColdCallsController {
     @Req() r: AuthRequest,
     @Res({ passthrough: true }) res: Response,
   ) {
-    await this.s.previewAccess(r.principal);
+    await this.s.uploadAccess(r.principal);
     res.setHeader(
       "Content-Type",
       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -146,7 +158,7 @@ export class ColdCallsController {
       limits: {
         fileSize: 5 * 1024 * 1024,
         files: 1,
-        fields: 3,
+        fields: 4,
         fieldSize: 100,
       },
     }),
@@ -179,8 +191,9 @@ export class ColdCallsController {
       limits: {
         fileSize: 5 * 1024 * 1024,
         files: 1,
-        fields: 4,
-        fieldSize: 100,
+        fields: 6,
+        // 120 characters of Arabic source take up to 480 bytes.
+        fieldSize: 600,
       },
     }),
   )

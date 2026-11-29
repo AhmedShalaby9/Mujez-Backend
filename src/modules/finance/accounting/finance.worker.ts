@@ -1,4 +1,5 @@
 import { runOfficeSweep } from "../../office/office-sweep.js";
+import { runColdCallSweep } from "../../sales/cold-calls/cold-call-expiry.js";
 import { runFinanceAutomation } from "./finance-automation-sweep.js";
 import "reflect-metadata";
 import { writeFile } from "node:fs/promises";
@@ -26,11 +27,19 @@ async function main() {
           office = { failed: true };
           console.error(JSON.stringify({ event: "office.lease_sweep_failed" }));
         }
+        let coldCalls: unknown;
+        try {
+          coldCalls = await runColdCallSweep(db, () => stopping);
+        } catch {
+          coldCalls = { failed: true };
+          console.error(JSON.stringify({ event: "cold_calls.sweep_failed" }));
+        }
         const automation = await runFinanceAutomation(db, () => stopping);
         const result = {
           ...(await runFinanceSweep(db, () => stopping)),
           automation,
           office,
+          coldCalls,
         };
         await db.platform((c) =>
           c.query(

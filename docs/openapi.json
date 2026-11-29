@@ -1440,6 +1440,12 @@
         "operationId": "ColdCallsController_list",
         "parameters": [
           {
+            "name": "assignment",
+            "required": false,
+            "in": "query",
+            "schema": { "type": "string" }
+          },
+          {
             "name": "view",
             "required": false,
             "in": "query",
@@ -1611,6 +1617,38 @@
           "content": {
             "application/json": {
               "schema": { "$ref": "#/components/schemas/ColdAssignment" }
+            }
+          }
+        },
+        "responses": { "201": { "description": "" } },
+        "tags": ["ColdCalls"]
+      }
+    },
+    "/api/v1/cold-calls/distribute": {
+      "post": {
+        "operationId": "ColdCallsController_distribute",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ColdDistribution" }
+            }
+          }
+        },
+        "responses": { "201": { "description": "" } },
+        "tags": ["ColdCalls"]
+      }
+    },
+    "/api/v1/cold-calls/revoke": {
+      "post": {
+        "operationId": "ColdCallsController_revoke",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ColdRevoke" }
             }
           }
         },
@@ -8732,6 +8770,32 @@
           }
         },
         "required": ["requestId", "ownerId", "items"]
+      },
+      "ColdDistribution": {
+        "type": "object",
+        "properties": {
+          "requestId": { "type": "string", "format": "uuid" },
+          "source": { "type": "string" },
+          "ownerId": { "type": "string" },
+          "teamId": {
+            "type": "string",
+            "description": "Hands the contacts to the team leader"
+          },
+          "days": { "type": "number", "default": 1 }
+        },
+        "required": ["requestId", "source"]
+      },
+      "ColdRevoke": {
+        "type": "object",
+        "properties": {
+          "requestId": { "type": "string", "format": "uuid" },
+          "items": {
+            "maxItems": 100,
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/ColdAssignItem" }
+          }
+        },
+        "required": ["requestId", "items"]
       },
       "ColdConvert": {
         "type": "object",

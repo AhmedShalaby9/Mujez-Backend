@@ -31,6 +31,10 @@ async function employee(name, role = "agent") {
 }
 async function contact(name, ownerId) {
   seq++;
+  // Only admins upload; the contact goes to whoever the test is acting as.
+  const actor = h.state.principal;
+  ownerId ??= actor.id;
+  if (actor.pool !== "company_admin") h.state.principal = owner;
   let r = h
     .api()
     .post("/api/v1/cold-calls/import")
@@ -49,6 +53,7 @@ async function contact(name, ownerId) {
       { filename: "list.csv", contentType: "text/csv" },
     )
     .expect(201);
+  h.state.principal = actor;
   return (
     await h.get("cold-calls?status=all&q=" + encodeURIComponent(name))
   ).body.items.find((x) => x.name === name);
