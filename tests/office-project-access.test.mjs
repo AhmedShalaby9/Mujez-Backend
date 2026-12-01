@@ -187,14 +187,26 @@ test("management cannot hand a client to a salesperson without its project", asy
 });
 
 test("tasks and team lead views follow the same limit", async () => {
-  lead = await employee("lead", "team_lead");
+  // Office team leads exist only from before migration 096; create one the
+  // old way to check their data keeps the same limit.
+  const type = (t) =>
+    h.db.query("UPDATE platform.companies SET company_type=$2 WHERE id=$1", [
+      owner.companyId,
+      t,
+    ]);
   await grant(agent, [projects.North]);
-  h.state.principal = owner;
-  await h.post("team/groups", {
-    name: "Projects team",
-    leadUserId: lead.id,
-    memberUserIds: [lead.id, agent.id],
-  });
+  await type("brokerage");
+  try {
+    lead = await employee("lead", "team_lead");
+    h.state.principal = owner;
+    await h.post("team/groups", {
+      name: "Projects team",
+      leadUserId: lead.id,
+      memberUserIds: [lead.id, agent.id],
+    });
+  } finally {
+    await type("real_estate_office");
+  }
   await grant(lead, [projects.North]);
   h.state.principal = {
     ...lead,

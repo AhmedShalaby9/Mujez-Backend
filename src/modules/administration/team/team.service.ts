@@ -197,8 +197,8 @@ export class TeamService {
     ).rows[0];
     if (account) await this.guardAccount(p, account.user_id);
   }
-  private async officeRoles(p: Principal, roles: TeamRole[]) {
-    const office = await this.db.platform(
+  private async isOffice(p: Principal) {
+    return !!(await this.db.platform(
       async (c) =>
         (
           await c.query(
@@ -206,14 +206,14 @@ export class TeamService {
             [p.companyId],
           )
         ).rowCount,
-    );
-    if (
-      office &&
-      (!roles.length ||
-        roles.some((r) => !OFFICE_SALES_ROLES.includes(r as any)))
-    )
+    ));
+  }
+  private async officeRoles(p: Principal, roles: TeamRole[]) {
+    const office = await this.isOffice(p);
+    // Offices have the office admin and sales agents only.
+    if (office && (!roles.length || roles.some((r) => r !== "agent")))
       throw new BadRequestException(
-        "Real estate offices can assign only Sales Agent and Team Lead",
+        "Real estate offices have Sales Agents only",
       );
     // Brokerage companies are not restricted to the new sales ladder at the
     // database/provisioning level -- 'brokerage' is this platform's default
@@ -443,6 +443,8 @@ export class TeamService {
     id?: string,
   ) {
     const { hr } = await this.actor(p, "team.manage");
+    if (await this.isOffice(p))
+      throw new BadRequestException("Real estate offices don't use teams");
     // Validate account lifecycle as well as the tenant identity; revoked invitations
     // must not be assignable even when their tenant row still says invited.
     const eligible = new Set(
