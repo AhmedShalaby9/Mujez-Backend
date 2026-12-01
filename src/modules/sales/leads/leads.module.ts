@@ -6,6 +6,6 @@ import { LeadsController } from "./leads.controller.js";
 @Module({
   providers: [SalesService, ColdCallsService],
   controllers: [LeadsController, ColdCallsController],
-  exports: [SalesService],
+  exports: [SalesService, ColdCallsService],
 })
 export class SalesLeadsModule {}

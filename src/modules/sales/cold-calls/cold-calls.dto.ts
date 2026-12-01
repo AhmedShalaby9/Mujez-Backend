@@ -16,7 +16,7 @@ import {
   ArrayMaxSize,
   ValidateNested,
 } from "class-validator";
-import { SalesRequest } from "../leads/leads.dto.js";
+import { SalesRequest, BROKERAGE_LEAD_STATUSES } from "../leads/leads.dto.js";
 export const CALL_OUTCOMES = [
   "no_answer",
   "busy",
@@ -106,10 +106,13 @@ export class ColdPreview {
   })
   phoneColumn!: number;
 }
-export class ColdConvert extends SalesRequest {
+/** Moves a cold call onto (or along) the Pipeline board as a given
+ * brokerage stage -- it never becomes a tenant.leads row. */
+export class ColdPipelineStatus extends SalesRequest {
   @IsInt() @Min(0) @ApiProperty() version!: number;
-  @IsIn(["res", "com"]) @ApiProperty() segment!: string;
-  @IsString() @MinLength(1) @MaxLength(160) @ApiProperty() want!: string;
+  @IsIn(BROKERAGE_LEAD_STATUSES)
+  @ApiProperty({ enum: BROKERAGE_LEAD_STATUSES })
+  status!: string;
 }
 
 export class ColdVersion extends SalesRequest {

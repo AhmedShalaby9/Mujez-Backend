@@ -77,9 +77,7 @@ before(async () => {
     "cold-calls/" + record.id + "/calls",
     b({ version: 3, outcome: "interested" }),
   );
-  const convert = b({ version: 4, segment: "res", want: "Apartment" });
-  await h.post("cold-calls/" + record.id + "/convert", convert);
-  await h.post("cold-calls/" + record.id + "/convert", convert);
+  await activity(record, member.id, "converted");
   h.state.principal = lead;
 });
 after(() => h?.close());
