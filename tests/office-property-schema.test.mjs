@@ -50,6 +50,23 @@ test("office property accepts the new clinic and installment details", () => {
   );
 });
 
+test("immediate delivery (استلام فوري) replaces the delivery year rather than joining it", () => {
+  const ready = propertySchema.parse({
+    ...base,
+    deliveryYear: undefined,
+    immediateDelivery: true,
+  });
+  assert.equal(ready.immediateDelivery, true);
+  assert.equal(ready.deliveryYear, null);
+  assert.equal(
+    propertySchema.safeParse({ ...base, immediateDelivery: true }).success,
+    false,
+  );
+  const scheduled = propertySchema.parse(base);
+  assert.equal(scheduled.immediateDelivery, false);
+  assert.equal(scheduled.deliveryYear, 2028);
+});
+
 test("office property rejects invalid payment and furnished rent combinations", () => {
   assert.equal(
     propertySchema.safeParse({ ...base, downPaymentMinor: "300000000" })

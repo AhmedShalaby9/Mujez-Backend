@@ -25,9 +25,11 @@ async function employee(name, role = "agent") {
       [inv.accountId],
     )
   ).rows[0];
-  return new SessionService(h.database, {
+  const profile = await new SessionService(h.database, {
     consume: async () => true,
   }).employeeProfile(account);
+  profile.company = { type: "brokerage" };
+  return profile;
 }
 async function contact(name, ownerId) {
   seq++;
@@ -70,6 +72,7 @@ const detail = async (r) =>
 before(async () => {
   h = await tenantHarness();
   [owner, other] = h.principals;
+  owner.company = { type: "brokerage" };
   owner.permissions.push("team.read", "team.manage");
   lead = await employee("ColdLead", "team_lead");
   member = await employee("ColdMember");
@@ -165,7 +168,7 @@ test("call outcomes, notes and rescheduling preserve immutable dated history, us
   );
   assert.equal((await detail(r)).total, 4);
 });
-test("callback queue shows due appointments and Cairo-day filters; closed outcomes remove follow-ups and require reopening before conversion", async () => {
+test("callback queue shows due appointments and Cairo-day filters; closed outcomes remove follow-ups and require reopening before pipeline placement", async () => {
   const r = await contact("Queue contact");
   await h.post(
     "cold-calls/" + r.id + "/calls",
@@ -209,8 +212,8 @@ test("callback queue shows due appointments and Cairo-day filters; closed outcom
     ),
   );
   await h.post(
-    "cold-calls/" + r.id + "/convert",
-    b({ version: 2, segment: "res", want: "Apartment" }),
+    "cold-calls/" + r.id + "/pipeline-status",
+    b({ version: 2, status: "potential" }),
     409,
   );
   await h.post(
@@ -223,8 +226,8 @@ test("callback queue shows due appointments and Cairo-day filters; closed outcom
     b({ version: 2, outcome: "interested", followUpAt: await future() }),
   );
   await h.post(
-    "cold-calls/" + r.id + "/convert",
-    b({ version: 3, segment: "res", want: "Apartment" }),
+    "cold-calls/" + r.id + "/pipeline-status",
+    b({ version: 3, status: "potential" }),
   );
   assert.equal((await detail(r)).item.followUpAt, null);
   await h.post(
@@ -275,8 +278,8 @@ test("team lead assigns called contacts in bulk to current sales members; callba
   assert.ok(options.owners.some((x) => x.id === member.id));
   assert.ok(!options.owners.some((x) => x.id === outside.id));
   await h.post(
-    "cold-calls/" + first.id + "/convert",
-    b({ version: 2, segment: "res", want: "Villa" }),
+    "cold-calls/" + first.id + "/pipeline-status",
+    b({ version: 2, status: "potential" }),
     403,
   );
   h.state.principal = member;

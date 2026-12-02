@@ -164,6 +164,9 @@ test("company isolation, actual team membership, saved views and all client/prop
       floor: 3,
       finish: "ready",
       verifiedOn: "2026-01-01",
+      groupName: "Group A",
+      buildingNumber: "7",
+      unitNumber: "12",
     }),
     c = await createClient({ name: "Filter Client" });
   assert(
@@ -177,6 +180,41 @@ test("company isolation, actual team membership, saved views and all client/prop
     (await h.get("office/properties?q=Filter&maxPrice=999998&purpose=rent"))
       .body.total,
     0,
+  );
+  // A client can check whether an exact apartment exists: group/building are
+  // fuzzy, but the unit number is an exact match so an unrelated unit never
+  // shows up as a false positive.
+  assert(
+    (
+      await h.get(
+        "office/properties?groupName=Group&buildingNumber=7&unitNumber=12",
+      )
+    ).body.items.some((x) => x.id === p.id),
+  );
+  assert.equal(
+    (await h.get("office/properties?buildingNumber=7&unitNumber=99")).body
+      .total,
+    0,
+  );
+  // A substring of the real unit number must not match -- this filter is
+  // exact, unlike groupName/buildingNumber's fuzzy search.
+  assert.equal((await h.get("office/properties?unitNumber=1")).body.total, 0);
+  const ready = await createProperty({
+    title: "Ready now",
+    deliveryYear: undefined,
+    immediateDelivery: true,
+  });
+  assert.equal(ready.data.immediateDelivery, true);
+  assert.equal(ready.data.deliveryYear, null);
+  assert(
+    (await h.get("office/properties?immediateDelivery=true")).body.items.some(
+      (x) => x.id === ready.id,
+    ),
+  );
+  assert(
+    !(await h.get("office/properties?immediateDelivery=false")).body.items.some(
+      (x) => x.id === ready.id,
+    ),
   );
   assert(
     (

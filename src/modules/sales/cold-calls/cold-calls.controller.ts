@@ -31,7 +31,7 @@ import {
   ColdQuery,
   ColdImport,
   ColdPreview,
-  ColdConvert,
+  ColdPipelineStatus,
   ColdCallLog,
   ColdNote,
   ColdFollowUp,
@@ -204,13 +204,13 @@ export class ColdCallsController {
   ) {
     return this.s.import(r.principal, f, b);
   }
-  @Post(":id/convert")
+  @Post(":id/pipeline-status")
   @RequireAccess(["company_admin", "company_user"], "leads.manage")
-  convert(
+  pipelineStatus(
     @Req() r: AuthRequest,
     @Param("id", ParseUUIDPipe) id: string,
-    @Body() b: ColdConvert,
+    @Body() b: ColdPipelineStatus,
   ) {
-    return this.s.convert(r.principal, id, b);
+    return this.s.pipelineStatus(r.principal, id, b);
   }
 }

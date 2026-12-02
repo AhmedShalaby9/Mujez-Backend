@@ -977,8 +977,20 @@ export class OfficeService {
                 "x.data->>'groupName' ILIKE ?",
                 "%" + q.groupName.replace(/[\\%_]/g, "\\$&") + "%",
               );
+            if (q.buildingNumber)
+              add(
+                "x.data->>'buildingNumber' ILIKE ?",
+                "%" + q.buildingNumber.replace(/[\\%_]/g, "\\$&") + "%",
+              );
+            if (q.unitNumber)
+              add("lower(x.data->>'unitNumber')=lower(?)", q.unitNumber);
             if (q.deliveryYear !== undefined)
               add("(x.data->>'deliveryYear')::int=?", q.deliveryYear);
+            if (q.immediateDelivery !== undefined)
+              add(
+                "coalesce((x.data->>'immediateDelivery')::boolean,false)=?",
+                q.immediateDelivery === "true",
+              );
             if (q.city)
               add("(x.data->>'cityId'=? OR x.data->>'city' ILIKE ?)", q.city);
             if (q.finish)
