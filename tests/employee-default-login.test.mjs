@@ -95,7 +95,7 @@ test("activation email uses the secure activation route; mail acceptance wipes t
     message.text.includes("https://app.example.test/activate/team#token="),
   );
   assert.equal((await job()).ciphertext, null);
-  const password = "personal-employee-password-2026";
+  const password = "personal-employee-password-2026-A1";
   await h.post("team/activate", { token, password }, 200);
   await h.post("team/activate", { token, password }, 400);
   login = await sessions.loginEmployee(
@@ -203,7 +203,7 @@ test("resends rotate invitations without resetting active logins; queued email r
   );
   await h.post(
     "team/activate",
-    { token: oldToken, password: "expired-token-password" },
+    { token: oldToken, password: "expired-token-password-A1" },
     400,
   );
   const failed = await deliverEmployeeActivation(h.database, env, {

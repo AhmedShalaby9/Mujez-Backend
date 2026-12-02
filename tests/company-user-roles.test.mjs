@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { tenantHarness } from "./tenant-harness.mjs";
 import { SessionService } from "../dist/common/auth/session.service.js";
 let h, owner, other, sessions, account, agent, token, group;
-const password = "test-password-multiple-roles";
+const password = "test-password-multiple-roles-A1";
 async function invite(name, roles) {
   const b = (
     await h.post("team/invite", {

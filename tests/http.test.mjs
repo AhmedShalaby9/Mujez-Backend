@@ -425,7 +425,7 @@ test("platform access endpoints require admins permission; activation is public 
   await request(server)
     .post("/admin/api/v1/auth/activate")
     .set("Origin", "https://hostile.test")
-    .send({ token: "a".repeat(64), password: "long-enough-password" })
+    .send({ token: "a".repeat(64), password: "long-enough-password-A1" })
     .expect(403);
   await request(server)
     .post("/admin/api/v1/auth/activate")

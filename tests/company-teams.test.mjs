@@ -45,7 +45,7 @@ test("invites and activates a team lead with exactly sales permissions plus rost
   const lead = await employee("InvitedLead", "team_lead");
   await h.post(
     "team/activate",
-    { token: lead.token, password: "test-password-very-long" },
+    { token: lead.token, password: "test-password-very-long-A1" },
     200,
   );
   const sessions = new SessionService(h.database, {
@@ -53,7 +53,7 @@ test("invites and activates a team lead with exactly sales permissions plus rost
   });
   const login = await sessions.loginEmployee(
     lead.email,
-    "test-password-very-long",
+    "test-password-very-long-A1",
     false,
     "test-ip",
   );
@@ -120,12 +120,12 @@ test("creates an audited team, promotes its lead, and assigns memberships atomic
 test("my team is scoped by the authenticated lead, not company roster or supplied identifiers", async () => {
   await h.post(
     "team/activate",
-    { token: a.token, password: "test-password-very-long" },
+    { token: a.token, password: "test-password-very-long-A1" },
     200,
   );
   await h.post(
     "team/activate",
-    { token: b.token, password: "test-password-very-long" },
+    { token: b.token, password: "test-password-very-long-A1" },
     200,
   );
   const p = await profile(a);

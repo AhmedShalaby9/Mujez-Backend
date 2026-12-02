@@ -35,7 +35,7 @@ async function invite(name, roles) {
   ).body;
   await h.post(
     "team/activate",
-    { token: r.token, password: "extension-fixture-password" },
+    { token: r.token, password: "extension-fixture-password-A1" },
     200,
   );
   const a = (

@@ -1,3 +1,4 @@
+import { StrongPassword } from "../../../common/validation/strong-password.js";
 import { ASSIGNABLE_COMPANY_ROLES } from "../../../common/auth/company-roles.js";
 import { ApiProperty, ApiPropertyOptional } from "@nestjs/swagger";
 import { Transform, Type } from "class-transformer";
@@ -114,7 +115,7 @@ export class TeamStatus {
 }
 export class TeamActivate {
   @IsString() @Matches(/^[a-f0-9]{64}$/) declare token: string;
-  @IsString() @MinLength(12) @MaxLength(256) declare password: string;
+  @IsString() @StrongPassword() declare password: string;
 }
 export class TeamQuery {
   @IsOptional()

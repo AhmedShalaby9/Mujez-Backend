@@ -240,7 +240,7 @@ test("own-scope users cannot read or move another agent's records on the pipelin
   ).body;
   await h.post(
     "team/activate",
-    { token: invite.token, password: "cold-sales-fixture-password" },
+    { token: invite.token, password: "cold-sales-fixture-password-A1" },
     200,
   );
   const account = (

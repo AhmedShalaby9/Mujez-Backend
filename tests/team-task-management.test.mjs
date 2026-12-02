@@ -27,7 +27,7 @@ async function employee(name, role = "agent") {
   ).body;
   await h.post(
     "team/activate",
-    { token: inv.token, password: "test-password-very-long" },
+    { token: inv.token, password: "test-password-very-long-A1" },
     200,
   );
   return (

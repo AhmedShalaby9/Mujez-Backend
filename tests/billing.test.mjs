@@ -8,7 +8,7 @@ import { BillingService } from "../dist/modules/platform/billing/billing.service
 import { hashPassword } from "../dist/common/auth/password.js";
 const db = new PGlite();
 let service, actor, invoice, payment;
-const password = "test-confirm-password";
+const password = "test-confirm-password-A1";
 const input = {
   companyId: "MJ-TEST",
   description: "Test invoice",

@@ -4,7 +4,7 @@ import { tenantHarness } from "./tenant-harness.mjs";
 import { SessionService } from "../dist/common/auth/session.service.js";
 
 let h, owner, sessions, officer, manager, sales, accountant;
-const password = "test-password-hr-manages-team";
+const password = "test-password-hr-manages-team-A1";
 let n = 0;
 const email = () => `hr-team-${++n}@example.test`;
 async function invite(name, roles) {

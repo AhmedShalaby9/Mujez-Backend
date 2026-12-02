@@ -88,7 +88,7 @@ test("CRM invitations still create linked staff; existing login sessions reflect
       roles: ["agent", "employee"],
     })
   ).body;
-  const password = "optional-hr-fixture-password";
+  const password = "optional-hr-fixture-password-A1";
   await h.post("team/activate", { token: invited.token, password }, 200);
   const sessions = new SessionService(h.database, {
     consume: async () => true,

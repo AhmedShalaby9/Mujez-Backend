@@ -127,7 +127,7 @@ before(async () => {
     onAuth(a, s, cb) {
       if (
         a.username === "info@mujez.net" &&
-        a.password === "fixture-smtp-password"
+        a.password === "fixture-smtp-password-A1"
       )
         cb(null, { user: a.username });
       else cb(Error("Invalid authentication"));
@@ -153,7 +153,7 @@ before(async () => {
     SMTP_HOST: "localhost",
     SMTP_PORT: String(smtp.server.address().port),
     SMTP_USER: "info@mujez.net",
-    SMTP_PASSWORD: "fixture-smtp-password",
+    SMTP_PASSWORD: "fixture-smtp-password-A1",
     WELCOME_ENCRYPTION_KEY: randomBytes(32).toString("base64"),
     DASHBOARD_URL: origin + "/",
   });

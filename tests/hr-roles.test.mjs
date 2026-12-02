@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { tenantHarness } from "./tenant-harness.mjs";
 import { SessionService } from "../dist/common/auth/session.service.js";
 let h, owner, other, sessions, officer, manager, payroll, staff;
-const password = "hr-role-fixture-password-2026";
+const password = "hr-role-fixture-password-2026-A1";
 const body = (b) => ({ requestId: randomUUID(), ...b });
 async function invite(name, roles) {
   const b = (
