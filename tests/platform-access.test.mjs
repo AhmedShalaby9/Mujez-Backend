@@ -43,7 +43,7 @@ before(async () => {
         "utf8",
       ),
     );
-  password = randomBytes(18).toString("base64url");
+  password = randomBytes(18).toString("base64url") + "-Aa1";
   const hash = await hashPassword(password);
   for (const [email, role] of [
     ["root@test.example", "super_admin"],

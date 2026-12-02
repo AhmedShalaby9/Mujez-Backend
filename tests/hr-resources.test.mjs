@@ -13,7 +13,7 @@ async function invite(name, roles) {
   ).body;
   await h.post(
     "team/activate",
-    { token: a.token, password: "resources-fixture-password" },
+    { token: a.token, password: "resources-fixture-password-A1" },
     200,
   );
   const account = (

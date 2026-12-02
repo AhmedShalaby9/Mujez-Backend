@@ -14,7 +14,7 @@ async function employee(name, role) {
   ).body;
   await h.post(
     "team/activate",
-    { token: invite.token, password: "distribution-fixture-password" },
+    { token: invite.token, password: "distribution-fixture-password-A1" },
     200,
   );
   const account = (

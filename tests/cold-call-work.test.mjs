@@ -16,7 +16,7 @@ async function employee(name, role = "agent") {
   ).body;
   await h.post(
     "team/activate",
-    { token: inv.token, password: "cold-work-fixture-password" },
+    { token: inv.token, password: "cold-work-fixture-password-A1" },
     200,
   );
   const account = (

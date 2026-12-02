@@ -18,7 +18,7 @@ async function account(name) {
   ).body;
   await h.post(
     "team/activate",
-    { token: a.token, password: "team-reporting-test-2026" },
+    { token: a.token, password: "team-reporting-test-2026-A1" },
     200,
   );
   return (

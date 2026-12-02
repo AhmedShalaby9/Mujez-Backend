@@ -12,7 +12,7 @@ async function staff(name, role = "agent") {
   ).body;
   await h.post(
     "team/activate",
-    { token: invite.token, password: "test-cold-performance-password" },
+    { token: invite.token, password: "test-cold-performance-password-A1" },
     200,
   );
   const account = (

@@ -894,6 +894,113 @@ export class TeamService {
       return { status: next };
     });
   }
+  /**
+   * A company admin creates a one-time link (24 hours) for an active member to
+   * choose a new password. The admin shares it; earlier unused links stop
+   * working.
+   */
+  async passwordResetLink(p: Principal, accountId: string) {
+    if ((await this.actor(p, "team.manage")).hr)
+      await this.guardAccountById(p, accountId);
+    const link = await this.db.platform(async (c) => {
+      await c.query(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1,80425114))",
+        ["team:" + p.companyId],
+      );
+      const a = (
+        await c.query(
+          "SELECT * FROM platform.company_employee_accounts WHERE id=$1 AND company_id=$2 FOR UPDATE",
+          [accountId, p.companyId],
+        )
+      ).rows[0];
+      if (!a) throw new NotFoundException("Team member not found");
+      if (a.status !== "active")
+        throw new ConflictException(
+          "Only an active member can get a password reset link.",
+        );
+      await c.query(
+        "UPDATE platform.company_employee_password_resets SET revoked_at=now() WHERE account_id=$1 AND used_at IS NULL AND revoked_at IS NULL",
+        [a.id],
+      );
+      const token = randomBytes(32).toString("hex"),
+        expiresAt = (
+          await c.query(
+            `INSERT INTO platform.company_employee_password_resets(account_id,digest,created_by,expires_at) VALUES($1,$2,$3,now()+interval '24 hours') RETURNING expires_at`,
+            [a.id, digest(token), p.id],
+          )
+        ).rows[0].expires_at;
+      return {
+        accountId: a.id,
+        userId: a.user_id,
+        token,
+        expiresAt,
+        email: a.email,
+      };
+    });
+    // Platform and tenant data use separate connections, so the audit follows
+    // the committed link (the same order invite() uses for its tenant step).
+    await this.db.tenant(p.companyId!, (tc) =>
+      recordTenantEvent(tc, {
+        companyId: p.companyId!,
+        actorId: p.id,
+        action: "employee.password_reset_link",
+        resourceType: "user",
+        resourceId: link.userId,
+        payload: { accountId: link.accountId },
+      }),
+    );
+    return {
+      status: "reset_link",
+      token: link.token,
+      expiresAt: link.expiresAt,
+      email: link.email,
+    };
+  }
+  /** The member opens the link and sets a new password; their sessions end. */
+  async resetPassword(input: TeamActivate) {
+    const hash = await hashPassword(input.password);
+    const invalid = () =>
+      new BadRequestException("Reset link invalid or expired");
+    const r = await this.db.platform(async (c) => {
+      const row = (
+        await c.query(
+          `SELECT r.id,r.account_id,a.company_id,a.user_id FROM platform.company_employee_password_resets r
+           JOIN platform.company_employee_accounts a ON a.id=r.account_id
+           JOIN platform.companies co ON co.id=a.company_id
+           WHERE r.digest=$1 AND r.used_at IS NULL AND r.revoked_at IS NULL AND r.expires_at>now()
+             AND a.status='active' AND co.status IN ('pending','trial','active')
+           FOR UPDATE OF r,a`,
+          [digest(input.token)],
+        )
+      ).rows[0];
+      if (!row) throw invalid();
+      const updated = await c.query(
+        "UPDATE platform.company_employee_credentials SET password_hash=$2 WHERE account_id=$1",
+        [row.account_id, hash],
+      );
+      if (!updated.rowCount) throw invalid();
+      await c.query(
+        "UPDATE platform.company_employee_password_resets SET used_at=now() WHERE id=$1",
+        [row.id],
+      );
+      await c.query(
+        "DELETE FROM platform.company_employee_sessions WHERE account_id=$1",
+        [row.account_id],
+      );
+      return row;
+    });
+    await this.db.tenant(r.company_id, (tc) =>
+      recordTenantEvent(tc, {
+        companyId: r.company_id,
+        actorId: r.user_id,
+        action: "employee.password_reset",
+        resourceType: "user",
+        resourceId: r.user_id,
+        payload: { accountId: r.account_id },
+      }),
+    );
+    return { status: "password_reset" };
+  }
   async activate(input: TeamActivate) {
     const hash = await hashPassword(input.password);
     try {

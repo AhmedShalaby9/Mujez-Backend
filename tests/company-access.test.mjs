@@ -17,8 +17,8 @@ import { SessionService } from "../dist/common/auth/session.service.js";
 import { WorkspaceService } from "../dist/modules/platform/workspace/workspace.service.js";
 const db = new PGlite(),
   cache = { consume: async () => true, ready: async () => {} };
-const password = randomBytes(18).toString("base64url"),
-  ownerPassword = randomBytes(18).toString("base64url");
+const password = randomBytes(18).toString("base64url") + "-Aa1",
+  ownerPassword = randomBytes(18).toString("base64url") + "-Aa1";
 const origin = "https://dashboard.example.test";
 let app,
   root,
