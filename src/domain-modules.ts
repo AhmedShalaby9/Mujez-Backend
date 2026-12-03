@@ -1,4 +1,5 @@
 import { OfficeModule } from "./modules/office/office.module.js";
+import { AiChatModule } from "./modules/ai-chat/ai-chat.module.js";
 import { AccountingModule } from "./modules/finance/accounting/accounting.module.js";
 import { HrModule } from "./modules/hr/hr.module.js";
 import { UnitRecommendationsModule } from "./modules/sales/recommendations/recommendations.module.js";
@@ -40,6 +41,7 @@ import { PlatformWorkspaceModule } from "./modules/platform/workspace/workspace.
 
 export const DOMAIN_MODULES = [
   OfficeModule,
+  AiChatModule,
   AccountingModule,
   HrModule,
   UnitRecommendationsModule,
