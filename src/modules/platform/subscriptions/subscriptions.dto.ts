@@ -127,6 +127,10 @@ export class SubscriptionCreate {
   @ApiProperty({ required: false })
   @IsOptional()
   @IsBoolean()
+  attendanceEnabled?: boolean;
+  @ApiProperty({ required: false })
+  @IsOptional()
+  @IsBoolean()
   financeEnabled?: boolean;
   @ApiProperty() @IsString() @Length(3, 80) declare companyId: string;
   @ValidateIf((o) => !o.customContract)
@@ -194,6 +198,10 @@ export class SubscriptionCustomUpdate extends CustomContractInput {
   @IsOptional()
   @IsBoolean()
   hrEnabled?: boolean;
+  @ApiProperty({ required: false })
+  @IsOptional()
+  @IsBoolean()
+  attendanceEnabled?: boolean;
   @ApiProperty({ required: false })
   @IsOptional()
   @IsBoolean()
