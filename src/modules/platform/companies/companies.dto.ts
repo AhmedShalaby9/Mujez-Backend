@@ -74,6 +74,15 @@ export class CompanyInput {
     required: false,
     default: false,
     description:
+      "Enable Attendance on its own: every user checks in and out, the admin manages it",
+  })
+  attendanceEnabled?: boolean;
+  @IsOptional()
+  @IsBoolean()
+  @ApiProperty({
+    required: false,
+    default: false,
+    description:
       "Enable Finance accounting and payroll; CRM commissions remain independent",
   })
   financeEnabled?: boolean;

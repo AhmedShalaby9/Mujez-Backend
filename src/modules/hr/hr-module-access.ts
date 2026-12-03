@@ -17,3 +17,32 @@ export async function requireHrModule(db: DatabaseService, companyId: string) {
       message: "The HR module is disabled for this company",
     });
 }
+
+/**
+ * Attendance runs with the HR module or on its own. With the Attendance
+ * module every active company user records their own attendance and the
+ * company admin manages it, without HR roles.
+ */
+export async function requireAttendanceModule(
+  db: DatabaseService,
+  companyId: string,
+) {
+  const row = await db.platform(
+    async (c) =>
+      (
+        await c.query(
+          "SELECT hr_enabled,attendance_enabled FROM platform.companies WHERE id=$1",
+          [companyId],
+        )
+      ).rows[0],
+  );
+  if (!row?.hr_enabled && !row?.attendance_enabled)
+    throw new ForbiddenException({
+      code: "attendance_module_disabled",
+      message: "Attendance is disabled for this company",
+    });
+  return {
+    hr: !!row.hr_enabled,
+    attendance: !!row.attendance_enabled,
+  };
+}

@@ -1,4 +1,7 @@
-import { requireHrModule } from "../hr-module-access.js";
+import {
+  requireAttendanceModule,
+  requireHrModule,
+} from "../hr-module-access.js";
 import { EgyptHolidaysService } from "./egypt-holidays.service.js";
 import {
   Injectable,
@@ -73,14 +76,19 @@ export class LeaveService {
         p.permissions.includes("leave.self"))
     );
   }
-  async access(p: Principal) {
+  /** `module` is "attendance" for attendance, which also runs without HR. */
+  async access(p: Principal, module: "hr" | "attendance" = "hr") {
     if (
       !p.companyId ||
       p.workspace ||
       !["company_admin", "company_user"].includes(p.pool)
     )
       throw new ForbiddenException();
-    await requireHrModule(this.db, p.companyId);
+    const modules =
+      module === "attendance"
+        ? await requireAttendanceModule(this.db, p.companyId)
+        : (await requireHrModule(this.db, p.companyId),
+          { hr: true, attendance: false });
     const ok = await this.db.platform(
       async (c) =>
         (
@@ -94,6 +102,7 @@ export class LeaveService {
       throw new ForbiddenException(
         "An active company subscription is required",
       );
+    return modules;
   }
   parseQuery(q: unknown) {
     return this.hr.parse(queryInput, q);
@@ -185,8 +194,9 @@ export class LeaveService {
     operation: string,
     b: any,
     fn: (c: PoolClient) => Promise<any>,
+    module: "hr" | "attendance" = "hr",
   ) {
-    await this.access(p);
+    await this.access(p, module);
     const hash = createHash("sha256")
       .update(
         JSON.stringify([
