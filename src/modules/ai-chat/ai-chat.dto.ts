@@ -3,6 +3,7 @@ import {
   ArrayMinSize,
   IsArray,
   IsBoolean,
+  IsIn,
   IsOptional,
   IsString,
   IsUUID,
@@ -34,4 +35,18 @@ export class AiChatDelete {
   @IsUUID("all", { each: true })
   @ApiProperty({ type: [String] })
   ids!: string[];
+}
+export class AiChatActionStatus {
+  @IsIn(["done", "dismissed"])
+  @ApiProperty({ enum: ["done", "dismissed"] })
+  status!: "done" | "dismissed";
+  @IsOptional()
+  @IsUUID()
+  @ApiProperty({ required: false })
+  resultId?: string;
+  @IsOptional()
+  @IsString()
+  @Length(1, 200)
+  @ApiProperty({ required: false })
+  resultLabel?: string;
 }

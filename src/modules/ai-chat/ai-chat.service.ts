@@ -22,7 +22,11 @@ import {
 } from "../../infrastructure/ai/kimi.client.js";
 import { AiChatToolsService } from "./ai-chat-tools.service.js";
 import { CRM_TOOLS } from "./ai-chat-tool-defs.js";
-import type { AiChatSend, AiChatUpdate } from "./ai-chat.dto.js";
+import type {
+  AiChatActionStatus,
+  AiChatSend,
+  AiChatUpdate,
+} from "./ai-chat.dto.js";
 const MAX_TOOL_ITERATIONS = 6;
 const HOURLY_LIMIT = 30;
 const DAILY_LIMIT = 150;
@@ -30,6 +34,7 @@ const DAILY_LIMIT = 150;
 const TOOL_AREAS: Record<string, string[]> = {
   list_team_members: ["team"],
   agent_performance: ["team", "leads"],
+  propose_action: ["leads"],
   cold_calls_by_agent: ["cold_calls"],
   last_sold_deal: ["sales"],
   team_sales_leaderboard: ["team", "sales"],
@@ -37,7 +42,8 @@ const TOOL_AREAS: Record<string, string[]> = {
 const SYSTEM_PROMPT = `You are the AI assistant built into this real-estate CRM, answering the company owner's questions about their own sales team, agents, cold calls and deals.
 Use the provided tools to look up real numbers before answering -- never guess or invent a name, count or amount. If a tool returns no match (e.g. an unknown agent name), say so plainly instead of making one up.
 Answer in the same language the owner asked in (Arabic or English), in clear prose.
-When a ranking, breakdown or comparison would be clearer as a table or chart, call render_visual once with it, in addition to your written answer -- skip it for a single fact or a short list.`;
+When a ranking, breakdown or comparison would be clearer as a table or chart, call render_visual once with it, in addition to your written answer -- skip it for a single fact or a short list.
+You can also prepare CRM actions: when asked to create a lead, assign or move a lead to an agent, or create a task, call propose_action with the details you were given. The person then sees a form, fills in anything missing and confirms it themselves, and the CRM checks their own permissions when it saves. So never say you cannot do it, never tell them to go do it elsewhere, and never claim it is already done -- say the form is ready below and mention any required detail that is still missing (for a new lead: name, phone, what they want and source).`;
 export interface AiChatVisual {
   type: "table" | "bar";
   title: string;
@@ -90,7 +96,7 @@ export class AiChatService {
       const convo = await this.conversation(c, p, id);
       const messages = (
         await c.query(
-          `SELECT id,role,content,visual,areas,created_at AS "createdAt" FROM tenant.ai_chat_messages WHERE company_id=$1 AND conversation_id=$2 ORDER BY created_at,id`,
+          `SELECT id,role,content,visual,areas,action,created_at AS "createdAt" FROM tenant.ai_chat_messages WHERE company_id=$1 AND conversation_id=$2 ORDER BY created_at,id`,
           [p.companyId, id],
         )
       ).rows;
@@ -139,6 +145,34 @@ export class AiChatService {
         );
       }
       return { deleted: own.length };
+    });
+  }
+  /** Records what happened to an answer's prepared action. The CRM write
+   * itself already happened (or not) through the normal endpoint, with the
+   * person's own permissions; this only marks the form done or dismissed. */
+  async actionStatus(p: Principal, messageId: string, b: AiChatActionStatus) {
+    await this.access(p);
+    return this.db.tenant(p.companyId!, async (c) => {
+      const row = (
+        await c.query(
+          `SELECT m.id,m.action FROM tenant.ai_chat_messages m JOIN tenant.ai_chat_conversations cv ON cv.company_id=m.company_id AND cv.id=m.conversation_id
+           WHERE m.company_id=$1 AND m.id=$2 AND cv.user_id=$3 AND m.role='assistant'`,
+          [p.companyId, messageId, p.id],
+        )
+      ).rows[0];
+      if (!row?.action) throw new NotFoundException("Action not found");
+      const action = {
+        ...row.action,
+        status: b.status,
+        ...(b.resultId ? { resultId: b.resultId } : {}),
+        ...(b.resultLabel ? { resultLabel: b.resultLabel } : {}),
+        completedAt: new Date().toISOString(),
+      };
+      await c.query(
+        "UPDATE tenant.ai_chat_messages SET action=$3 WHERE company_id=$1 AND id=$2",
+        [p.companyId, messageId, action],
+      );
+      return { id: messageId, action };
     });
   }
   /** Questions asked today and this hour against the per-person limits. */
@@ -229,7 +263,7 @@ export class AiChatService {
       if (existingUser) {
         const reply = (
           await c.query(
-            `SELECT id,content,visual,areas,created_at AS "createdAt" FROM tenant.ai_chat_messages WHERE company_id=$1 AND conversation_id=$2 AND role='assistant' AND created_at>$3 ORDER BY created_at LIMIT 1`,
+            `SELECT id,content,visual,areas,action,created_at AS "createdAt" FROM tenant.ai_chat_messages WHERE company_id=$1 AND conversation_id=$2 AND role='assistant' AND created_at>$3 ORDER BY created_at LIMIT 1`,
             [p.companyId, conversationId, existingUser.created_at],
           )
         ).rows[0];
@@ -249,7 +283,7 @@ export class AiChatService {
       return { history };
     });
     if ("replay" in prepared) return prepared.replay;
-    const { content, visual, areas } = await this.converse(
+    const { content, visual, areas, action } = await this.converse(
       p.companyId!,
       prepared.history,
       b.message,
@@ -257,8 +291,8 @@ export class AiChatService {
     return this.db.tenant(p.companyId!, async (c) => {
       const row = (
         await c.query(
-          `INSERT INTO tenant.ai_chat_messages(company_id,conversation_id,role,content,visual,areas) VALUES($1,$2,'assistant',$3,$4,$5) RETURNING id,content,visual,areas,created_at AS "createdAt"`,
-          [p.companyId, conversationId, content, visual ?? null, areas],
+          `INSERT INTO tenant.ai_chat_messages(company_id,conversation_id,role,content,visual,areas,action) VALUES($1,$2,'assistant',$3,$4,$5,$6) RETURNING id,content,visual,areas,action,created_at AS "createdAt"`,
+          [p.companyId, conversationId, content, visual ?? null, areas, action],
         )
       ).rows[0];
       await c.query(
@@ -276,6 +310,7 @@ export class AiChatService {
     content: string;
     visual: AiChatVisual | null;
     areas: string[];
+    action: Record<string, unknown> | null;
   }> {
     const messages: KimiChatMessage[] = [
       { role: "system", content: SYSTEM_PROMPT },
@@ -284,6 +319,7 @@ export class AiChatService {
     ];
     let visual: AiChatVisual | null = null;
     const used = new Set<string>();
+    let action: Record<string, unknown> | null = null;
     // A turn that also calls a tool (e.g. render_visual alongside its
     // explanation) still has text worth keeping -- collect it from every
     // turn, not just the final one with no more tool calls.
@@ -318,6 +354,7 @@ export class AiChatService {
             "I wasn't able to put together an answer for that -- try rephrasing the question.",
           visual,
           areas: [...used].sort(),
+          action,
         };
       }
       messages.push(response);
@@ -332,6 +369,39 @@ export class AiChatService {
             tool_call_id: call.id,
             content: "Error: tool arguments were not valid JSON.",
           });
+          continue;
+        }
+        if (call.function.name === "propose_action") {
+          try {
+            action = await this.tools.prepareAction(companyId, input);
+            const a = action as any;
+            const notes = [
+              a.agentName && !a.agentMatched
+                ? `No active agent matches "${a.agentName}"; the person must pick one in the form.`
+                : a.agentMatched
+                  ? `Agent matched: ${a.agentMatched}.`
+                  : "",
+              a.leadQuery
+                ? a.leadMatches.length
+                  ? `Lead matches: ${a.leadMatches.map((l: any) => l.name).join(", ")}.`
+                  : `No lead matches "${a.leadQuery}".`
+                : "",
+            ].filter(Boolean);
+            messages.push({
+              role: "tool",
+              tool_call_id: call.id,
+              content:
+                "The action form is shown below your answer, prefilled. Nothing is saved until the person confirms it. " +
+                notes.join(" "),
+            });
+          } catch (e) {
+            messages.push({
+              role: "tool",
+              tool_call_id: call.id,
+              content:
+                "Error: " + (e instanceof Error ? e.message : "Invalid action"),
+            });
+          }
           continue;
         }
         if (call.function.name === "render_visual") {
@@ -372,6 +442,7 @@ export class AiChatService {
         "I couldn't finish answering that in time -- try asking again, perhaps more narrowly.",
       visual,
       areas: [...used].sort(),
+      action,
     };
   }
 }

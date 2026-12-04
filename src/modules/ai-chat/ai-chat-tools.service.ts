@@ -36,6 +36,120 @@ export class AiChatToolsService {
         throw new BadRequestException("Unknown tool: " + name);
     }
   }
+  /** Builds a CRM action form from the model's input -- reads only, never
+   * writes. Names are matched to real people and leads in this company; the
+   * person confirms (and can change) everything before the dashboard saves it
+   * through the normal CRM endpoints with their own permissions. */
+  async prepareAction(companyId: string, input: Record<string, any>) {
+    const kind = input.action;
+    if (!["create_lead", "assign_lead", "create_task"].includes(kind))
+      throw new BadRequestException("Unknown action");
+    const text = (v: unknown, max: number) =>
+      typeof v === "string" && v.trim() ? v.trim().slice(0, max) : undefined;
+    return this.db.tenant(companyId, async (c) => {
+      const agentName = text(input.agentName, 120);
+      let agent: { id: string; name: string } | null = null;
+      if (agentName)
+        agent =
+          (
+            await c.query(
+              `SELECT u.id,u.name FROM tenant.users u WHERE u.company_id=$1 AND u.status='active' AND u.deleted_at IS NULL
+                 AND EXISTS(SELECT 1 FROM tenant.roles r WHERE r.company_id=$1 AND 'leads.read'=ANY(r.permissions)
+                   AND (r.id=u.role_id OR EXISTS(SELECT 1 FROM tenant.user_additional_roles ar WHERE ar.company_id=$1 AND ar.user_id=u.id AND ar.role_id=r.id)))
+                 AND u.name ILIKE $2 ORDER BY (lower(u.name)=lower($3)) DESC,u.name LIMIT 1`,
+              [
+                companyId,
+                "%" + agentName.replace(/[\\%_]/g, "\\$&") + "%",
+                agentName,
+              ],
+            )
+          ).rows[0] ?? null;
+      const leadQuery = text(input.leadQuery, 120);
+      const leadMatches = leadQuery
+        ? (
+            await c.query(
+              `SELECT l.id,l.version,coalesce(l.name->>'en',l.name->>'ar') AS name,l.phone,u.name AS "ownerName" FROM tenant.leads l
+               LEFT JOIN tenant.users u ON u.company_id=l.company_id AND u.id=l.owner_user_id
+               WHERE l.company_id=$1 AND l.archived_at IS NULL AND (l.name->>'en' ILIKE $2 OR l.name->>'ar' ILIKE $2 OR regexp_replace(l.phone,'\\D','','g') LIKE $3)
+               ORDER BY (lower(l.name->>'en')=lower($4)) DESC,l.created_at DESC LIMIT 5`,
+              [
+                companyId,
+                "%" + leadQuery.replace(/[\\%_]/g, "\\$&") + "%",
+                "%" + (leadQuery.replace(/\D/g, "") || "no-digits") + "%",
+                leadQuery,
+              ],
+            )
+          ).rows
+        : [];
+      const budget = Number(input.budgetEgp);
+      const values: Record<string, unknown> = {};
+      const put = (k: string, v: unknown) => {
+        if (v !== undefined && v !== null && v !== "") values[k] = v;
+      };
+      if (kind === "create_lead") {
+        put("name", text(input.name, 160));
+        put("phone", text(input.phone, 40));
+        put("email", text(input.email, 254));
+        put("want", text(input.want, 1000));
+        put(
+          "budgetEgp",
+          Number.isFinite(budget) && budget > 0
+            ? Math.round(budget)
+            : undefined,
+        );
+        put(
+          "source",
+          [
+            "manual",
+            "referral",
+            "website",
+            "phone",
+            "walk_in",
+            "social",
+            "other",
+          ].includes(input.source)
+            ? input.source
+            : undefined,
+        );
+        put(
+          "segment",
+          ["res", "com"].includes(input.segment) ? input.segment : undefined,
+        );
+        put("comment", text(input.comment, 2000));
+        put("ownerId", agent?.id);
+      } else if (kind === "assign_lead") {
+        put("ownerId", agent?.id);
+        put("leadId", leadMatches.length === 1 ? leadMatches[0].id : undefined);
+      } else {
+        put("title", text(input.title, 200));
+        put("description", text(input.description, 2000));
+        put(
+          "dueDate",
+          typeof input.dueDate === "string" &&
+            /^\d{4}-\d{2}-\d{2}$/.test(input.dueDate)
+            ? input.dueDate
+            : undefined,
+        );
+        put(
+          "priority",
+          ["high", "med", "low"].includes(input.priority)
+            ? input.priority
+            : "med",
+        );
+        put("assigneeId", agent?.id);
+        put("leadId", leadMatches.length === 1 ? leadMatches[0].id : undefined);
+      }
+      return {
+        kind,
+        values,
+        agentName: agentName ?? null,
+        agentMatched: agent?.name ?? null,
+        leadQuery: leadQuery ?? null,
+        leadMatches,
+        status: "pending" as const,
+      };
+    });
+  }
   private async resolveAgent(c: PoolClient, companyId: string, name: string) {
     const row = (
       await c.query(
