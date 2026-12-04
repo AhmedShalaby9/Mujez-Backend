@@ -2,27 +2,51 @@ import { test, before, after, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { tenantHarness } from "./tenant-harness.mjs";
-import { ANTHROPIC_CLIENT } from "../dist/infrastructure/ai/anthropic-client.js";
+import { KIMI_CHAT_CLIENT } from "../dist/infrastructure/ai/kimi-chat-client.js";
 import { AiChatToolsService } from "../dist/modules/ai-chat/ai-chat-tools.service.js";
-let h, p, other, agent;
+let h, p, other, agent, realChat;
 const req = (b = {}) => ({ requestId: randomUUID(), ...b });
 const text = (s) => [{ type: "text", text: s }];
 const toolUse = (id, name, input) => [{ type: "tool_use", id, name, input }];
-/** Replaces the injected Anthropic client with a scripted one: each call to
- * .messages.create() returns the next entry, recording every request body. */
+/** Turns scripted text/tool_use blocks into the Kimi assistant message. */
+function toKimi(blocks) {
+  const content = blocks
+    .filter((b) => b.type === "text")
+    .map((b) => b.text)
+    .join("\n");
+  const calls = blocks
+    .filter((b) => b.type === "tool_use")
+    .map((b) => ({
+      id: b.id,
+      type: "function",
+      function: { name: b.name, arguments: JSON.stringify(b.input) },
+    }));
+  return {
+    finishReason: calls.length ? "tool_calls" : "stop",
+    message: {
+      role: "assistant",
+      content,
+      reasoning_content: "thinking",
+      ...(calls.length ? { tool_calls: calls } : {}),
+    },
+  };
+}
+/** Replaces the injected Kimi client with a scripted one: each call to
+ * .chat() returns the next entry, recording every request body. */
 function script(responses) {
   const calls = [];
   const queue = [...responses];
-  h.app.get(ANTHROPIC_CLIENT).messages.create = async (params) => {
-    calls.push(params);
+  h.app.get(KIMI_CHAT_CLIENT).chat = async (params) => {
+    calls.push(structuredClone(params));
     const next = queue.shift();
     if (!next) throw new Error("script exhausted");
-    return { content: next };
+    return toKimi(next);
   };
   return calls;
 }
 before(async () => {
   h = await tenantHarness();
+  realChat = h.app.get(KIMI_CHAT_CLIENT).chat;
   [p, other] = h.principals;
   p.permissions.push("team.read", "team.manage");
   const invite = (
@@ -148,8 +172,12 @@ test("an unresolved agent name fails the tool call instead of making one up", as
     r.message.content,
     "I couldn't find a team member named Nobody Real.",
   );
-  const toolResult = calls[1].messages.at(-1).content[0];
-  assert.equal(toolResult.is_error, true);
+  const sent = calls[1].messages;
+  assert.equal(sent.at(-2).reasoning_content, "thinking");
+  const toolResult = sent.at(-1);
+  assert.equal(toolResult.role, "tool");
+  assert.equal(toolResult.tool_call_id, "t1");
+  assert.match(toolResult.content, /^Error: No team member matches/);
 });
 test("a retried send with the same requestId replays the stored reply without asking the model again", async () => {
   const calls = script([text("Welcome."), text("Only answered once.")]);
@@ -180,9 +208,10 @@ test("continuing a conversation sends its prior turns as history", async () => {
   ).body;
   assert.equal(r.message.content, "Second answer.");
   const sentMessages = calls[1].messages;
-  assert.equal(sentMessages[0].content, "First question");
-  assert.equal(sentMessages[1].content, "First answer.");
-  assert.equal(sentMessages[2].content, "Second question");
+  assert.equal(sentMessages[0].role, "system");
+  assert.equal(sentMessages[1].content, "First question");
+  assert.equal(sentMessages[2].content, "First answer.");
+  assert.equal(sentMessages[3].content, "Second question");
 });
 test("company isolation: another company's owner cannot read or continue this conversation", async () => {
   script([text("Private answer.")]);
@@ -257,4 +286,22 @@ test("tool handlers compute real numbers from seeded CRM data", async () => {
     () => tools.agentPerformance(p.companyId, "Someone Who Does Not Exist", 30),
     /No team member matches/,
   );
+});
+test("without a Kimi key the chat answers 503 'not configured' and the app keeps running", async () => {
+  await h.db.query("DELETE FROM tenant.ai_chat_messages WHERE company_id=$1", [
+    p.companyId,
+  ]);
+  h.app.get(KIMI_CHAT_CLIENT).chat = realChat;
+  const saved = process.env.KIMI_API_KEY;
+  delete process.env.KIMI_API_KEY;
+  try {
+    const res = await h.post(
+      "ai-chat/conversations",
+      req({ message: "hi" }),
+      503,
+    );
+    assert.equal(res.body.code, "ai_not_configured");
+  } finally {
+    if (saved !== undefined) process.env.KIMI_API_KEY = saved;
+  }
 });
