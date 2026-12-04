@@ -10,13 +10,29 @@ import {
 import { RequireAccess } from "../../common/auth/access.js";
 import type { AuthRequest } from "../../common/auth/access.guard.js";
 import { AiChatService } from "./ai-chat.service.js";
-import { AiChatSend } from "./ai-chat.dto.js";
-@RequireAccess(["company_admin"], "reports.read")
+import { AiChatDelete, AiChatSend, AiChatUpdate } from "./ai-chat.dto.js";
+@RequireAccess(["company_admin", "company_user"])
 @Controller("api/v1/ai-chat")
 export class AiChatController {
   constructor(private readonly s: AiChatService) {}
   @Get("conversations") list(@Req() r: AuthRequest) {
     return this.s.listConversations(r.principal);
+  }
+  @Get("usage") usage(@Req() r: AuthRequest) {
+    return this.s.usage(r.principal);
+  }
+  @Post("conversations/delete") removeMany(
+    @Req() r: AuthRequest,
+    @Body() b: AiChatDelete,
+  ) {
+    return this.s.remove(r.principal, b.ids);
+  }
+  @Post("conversations/:id") update(
+    @Req() r: AuthRequest,
+    @Param("id", ParseUUIDPipe) id: string,
+    @Body() b: AiChatUpdate,
+  ) {
+    return this.s.update(r.principal, id, b);
   }
   @Get("conversations/:id") detail(
     @Req() r: AuthRequest,

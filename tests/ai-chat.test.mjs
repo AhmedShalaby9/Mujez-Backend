@@ -305,3 +305,93 @@ test("without a Kimi key the chat answers 503 'not configured' and the app keeps
     if (saved !== undefined) process.env.KIMI_API_KEY = saved;
   }
 });
+test("history list shows pinned, first question, question count and the data areas each chat used", async () => {
+  script([toolUse("t1", "list_team_members", {}), text("One member.")]);
+  const { conversationId } = (
+    await h.post(
+      "ai-chat/conversations",
+      req({ message: "Who is on my team?" }),
+    )
+  ).body;
+  const pinned = (
+    await h.post(
+      "ai-chat/conversations/" + conversationId,
+      { pinned: true, title: "My team" },
+      201,
+    )
+  ).body;
+  assert.equal(pinned.pinned, true);
+  assert.equal(pinned.title, "My team");
+  const row = (await h.get("ai-chat/conversations")).body.find(
+    (c) => c.id === conversationId,
+  );
+  assert.equal(row.pinned, true);
+  assert.equal(row.firstQuestion, "Who is on my team?");
+  assert.equal(row.questionCount, 1);
+  assert.deepEqual(row.areas, ["team"]);
+  const detail = (await h.get("ai-chat/conversations/" + conversationId)).body;
+  assert.equal(detail.pinned, true);
+  assert.ok(detail.createdAt);
+  assert.deepEqual(detail.messages[1].areas, ["team"]);
+});
+test("a person can delete one or several of their own chats, never someone else's", async () => {
+  script([text("a"), text("b"), text("c")]);
+  const ids = [];
+  for (const m of ["one", "two", "three"])
+    ids.push(
+      (await h.post("ai-chat/conversations", req({ message: m }))).body
+        .conversationId,
+    );
+  h.state.principal = other;
+  const nosy = (await h.post("ai-chat/conversations/delete", { ids }, 201))
+    .body;
+  assert.equal(nosy.deleted, 0);
+  h.state.principal = p;
+  await h.post("ai-chat/conversations/delete", { ids: [ids[0]] }, 201);
+  await h.get("ai-chat/conversations/" + ids[0], 404);
+  const bulk = (
+    await h.post("ai-chat/conversations/delete", { ids: ids.slice(1) }, 201)
+  ).body;
+  assert.equal(bulk.deleted, 2);
+  const left = (await h.get("ai-chat/conversations")).body.map((c) => c.id);
+  assert.ok(ids.every((id) => !left.includes(id)));
+});
+test("usage reports questions asked against the limits", async () => {
+  const u = (await h.get("ai-chat/usage")).body;
+  assert.equal(u.dailyLimit, 150);
+  assert.equal(u.hourlyLimit, 30);
+  assert.ok(Number.isInteger(u.daily));
+});
+test("a company admin (sales_admin) can use the chat and only sees their own chats", async () => {
+  const invite = (
+    await h.post("team/invite", {
+      name: "Sales Admin",
+      email: "sales-admin@example.test",
+      role: "sales_admin",
+    })
+  ).body;
+  await h.post(
+    "team/activate",
+    { token: invite.token, password: "ai-chat-admin-password-A1" },
+    200,
+  );
+  const account = (
+    await h.db.query(
+      "SELECT * FROM platform.company_employee_accounts WHERE id=$1",
+      [invite.accountId],
+    )
+  ).rows[0];
+  const { SessionService } =
+    await import("../dist/common/auth/session.service.js");
+  const admin = await new SessionService(h.database, {
+    consume: async () => true,
+  }).employeeProfile(account);
+  h.state.principal = admin;
+  assert.deepEqual((await h.get("ai-chat/conversations")).body, []);
+  script([text("Hello admin.")]);
+  const r = (await h.post("ai-chat/conversations", req({ message: "hi" })))
+    .body;
+  assert.equal(r.message.content, "Hello admin.");
+  h.state.principal = p;
+  await h.get("ai-chat/conversations/" + r.conversationId, 404);
+});
