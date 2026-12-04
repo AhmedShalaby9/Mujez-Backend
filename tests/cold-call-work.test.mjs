@@ -366,3 +366,45 @@ test("out-of-team, cross-company, stale and audit-failed assignments cannot leak
     403,
   );
 });
+test("an answered call needs the agent's feedback, keeps it in history and keeps the contact open", async () => {
+  const r = await contact("Answered contact");
+  const missing = await h.post(
+    "cold-calls/" + r.id + "/calls",
+    b({ version: 0, outcome: "answered", notes: "   " }),
+    400,
+  );
+  assert.equal(missing.body.code, "call_feedback_required");
+  assert.equal(missing.body.field, "notes");
+  await h.post(
+    "cold-calls/" + r.id + "/calls",
+    b({
+      version: 0,
+      outcome: "answered",
+      notes: "Picked up, wants a 2BR in New Cairo next year.",
+    }),
+  );
+  const d = await detail(r);
+  assert.equal(d.item.outcome, "answered");
+  assert.equal(d.history[0].outcome, "answered");
+  assert.equal(
+    d.history[0].notes,
+    "Picked up, wants a 2BR in New Cairo next year.",
+  );
+  const open = (
+    await h.get(
+      "cold-calls?status=all&q=" + encodeURIComponent("Answered contact"),
+    )
+  ).body.items.find((x) => x.id === r.id);
+  assert.ok(open);
+  const due = await future();
+  await h.post(
+    "cold-calls/" + r.id + "/calls",
+    b({
+      version: 1,
+      outcome: "answered",
+      notes: "Call me Sunday.",
+      followUpAt: due,
+    }),
+  );
+  assert.equal((await detail(r)).item.outcome, "answered");
+});

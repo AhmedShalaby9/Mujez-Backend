@@ -306,6 +306,12 @@ export class ColdCallsService {
           throw new BadRequestException(
             "Closed call outcomes cannot have a callback",
           );
+        if (b.outcome === "answered" && !b.notes?.trim())
+          throw new BadRequestException({
+            code: "call_feedback_required",
+            message: "Write what the contact said on the call",
+            field: "notes",
+          });
         if (b.outcome === "callback" && !b.followUpAt)
           throw new BadRequestException("A callback date is required");
         const due = await this.followDate(c, b.followUpAt);
