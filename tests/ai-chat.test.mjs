@@ -395,3 +395,103 @@ test("a company admin (sales_admin) can use the chat and only sees their own cha
   h.state.principal = p;
   await h.get("ai-chat/conversations/" + r.conversationId, 404);
 });
+test("AI actions: the model prepares a prefilled form, matches agents and leads, and never writes CRM data itself", async () => {
+  await h.db.query("DELETE FROM tenant.ai_chat_messages WHERE company_id=$1", [
+    p.companyId,
+  ]);
+  const countLeads = async () =>
+    (
+      await h.db.query(
+        "SELECT count(*)::int n FROM tenant.leads WHERE company_id=$1",
+        [p.companyId],
+      )
+    ).rows[0].n;
+  const before = await countLeads();
+  script([
+    toolUse("t1", "propose_action", {
+      action: "create_lead",
+      name: "Ahmed Samir",
+      phone: "+201011223344",
+      want: "2BR in New Cairo",
+      budgetEgp: 5000000,
+      source: "social",
+      agentName: "agent one",
+    }),
+    text("The lead form is ready below. Check the details and confirm."),
+  ]);
+  const r = (
+    await h.post(
+      "ai-chat/conversations",
+      req({
+        message:
+          "Add a lead Ahmed Samir +201011223344, wants 2BR New Cairo, 5M, and assign to Agent One",
+      }),
+    )
+  ).body;
+  const a = r.message.action;
+  assert.equal(a.kind, "create_lead");
+  assert.equal(a.status, "pending");
+  assert.equal(a.values.name, "Ahmed Samir");
+  assert.equal(a.values.budgetEgp, 5000000);
+  assert.equal(a.values.source, "social");
+  assert.equal(a.agentMatched, "Agent One");
+  const agentId = (
+    await h.db.query(
+      "SELECT id FROM tenant.users WHERE company_id=$1 AND name='Agent One'",
+      [p.companyId],
+    )
+  ).rows[0].id;
+  assert.equal(a.values.ownerId, agentId);
+  assert.equal(await countLeads(), before);
+  // The dashboard saves through the normal endpoint, then marks the form done.
+  const lead = (
+    await h.post("leads", {
+      requestId: randomUUID(),
+      name: a.values.name,
+      phone: a.values.phone,
+      want: a.values.want,
+      source: a.values.source,
+      ownerId: a.values.ownerId,
+    })
+  ).body;
+  const done = (
+    await h.post("ai-chat/messages/" + r.message.id + "/action", {
+      status: "done",
+      resultId: lead.id,
+      resultLabel: "Ahmed Samir",
+    })
+  ).body;
+  assert.equal(done.action.status, "done");
+  const detail = (await h.get("ai-chat/conversations/" + r.conversationId))
+    .body;
+  assert.equal(detail.messages[1].action.status, "done");
+  assert.equal(detail.messages[1].action.resultId, lead.id);
+  // Another company's owner cannot touch this action.
+  h.state.principal = other;
+  await h.post(
+    "ai-chat/messages/" + r.message.id + "/action",
+    { status: "dismissed" },
+    404,
+  );
+  h.state.principal = p;
+  // Assign: the lead is found by phone, an unknown agent is left for the form.
+  script([
+    toolUse("t2", "propose_action", {
+      action: "assign_lead",
+      leadQuery: "01011223344",
+      agentName: "Nobody Real",
+    }),
+    text("Pick the agent in the form below."),
+  ]);
+  const assign = (
+    await h.post(
+      "ai-chat/conversations/" + r.conversationId + "/messages",
+      req({ message: "Move Ahmed Samir to Nobody Real" }),
+    )
+  ).body.message.action;
+  assert.equal(assign.kind, "assign_lead");
+  assert.equal(assign.values.leadId, lead.id);
+  assert.equal(assign.leadMatches[0].version >= 0, true);
+  assert.equal(assign.values.ownerId, undefined);
+  assert.equal(assign.agentMatched, null);
+});

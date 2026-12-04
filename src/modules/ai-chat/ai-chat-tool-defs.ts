@@ -87,6 +87,79 @@ const DEFS: {
     },
   },
   {
+    name: "propose_action",
+    description:
+      "Prepare a CRM action for the person to review and confirm: create a lead, assign (or reassign) an existing lead to an agent, or create a task. This does NOT save anything -- it shows the person a form prefilled with whatever you pass, where they fill the rest and press confirm. Call it whenever they ask you to add/create a lead, assign/move a lead to someone, or add a task/reminder. Pass only details they actually gave you; never invent a phone number, name or amount. Call it at most once per answer.",
+    input_schema: {
+      type: "object",
+      properties: {
+        action: {
+          type: "string",
+          enum: ["create_lead", "assign_lead", "create_task"],
+        },
+        name: {
+          type: "string",
+          description: "create_lead: the client's name.",
+        },
+        phone: { type: "string", description: "create_lead: phone number." },
+        email: { type: "string", description: "create_lead: email." },
+        want: {
+          type: "string",
+          description:
+            "create_lead: what the client is looking for (e.g. '3BR apartment in New Cairo').",
+        },
+        budgetEgp: {
+          type: "number",
+          description: "create_lead: budget in EGP (whole pounds).",
+        },
+        source: {
+          type: "string",
+          enum: [
+            "manual",
+            "referral",
+            "website",
+            "phone",
+            "walk_in",
+            "social",
+            "other",
+          ],
+          description: "create_lead: where the lead came from.",
+        },
+        segment: {
+          type: "string",
+          enum: ["res", "com"],
+          description: "create_lead: residential or commercial.",
+        },
+        comment: {
+          type: "string",
+          description: "create_lead: a first comment on the lead.",
+        },
+        agentName: {
+          type: "string",
+          description:
+            "The agent to own the new lead, receive the assigned lead, or be assigned the task.",
+        },
+        leadQuery: {
+          type: "string",
+          description:
+            "assign_lead (required) or create_task (optional): the existing lead's name or phone.",
+        },
+        title: { type: "string", description: "create_task: the task title." },
+        description: {
+          type: "string",
+          description: "create_task: details.",
+        },
+        dueDate: {
+          type: "string",
+          description: "create_task: due date as YYYY-MM-DD (Cairo).",
+        },
+        priority: { type: "string", enum: ["high", "med", "low"] },
+      },
+      required: ["action"],
+      additionalProperties: false,
+    },
+  },
+  {
     name: "render_visual",
     description:
       "Attach one chart or table to your answer so the admin sees the numbers at a glance, in addition to your written text. Call this at most once, only when a table or chart genuinely clarifies the answer (a ranking, a breakdown, a comparison) -- skip it for a single fact or a short list.",
