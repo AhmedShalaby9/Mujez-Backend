@@ -1,0 +1,260 @@
+import { test, before, after, afterEach } from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { tenantHarness } from "./tenant-harness.mjs";
+import { ANTHROPIC_CLIENT } from "../dist/infrastructure/ai/anthropic-client.js";
+import { AiChatToolsService } from "../dist/modules/ai-chat/ai-chat-tools.service.js";
+let h, p, other, agent;
+const req = (b = {}) => ({ requestId: randomUUID(), ...b });
+const text = (s) => [{ type: "text", text: s }];
+const toolUse = (id, name, input) => [{ type: "tool_use", id, name, input }];
+/** Replaces the injected Anthropic client with a scripted one: each call to
+ * .messages.create() returns the next entry, recording every request body. */
+function script(responses) {
+  const calls = [];
+  const queue = [...responses];
+  h.app.get(ANTHROPIC_CLIENT).messages.create = async (params) => {
+    calls.push(params);
+    const next = queue.shift();
+    if (!next) throw new Error("script exhausted");
+    return { content: next };
+  };
+  return calls;
+}
+before(async () => {
+  h = await tenantHarness();
+  [p, other] = h.principals;
+  p.permissions.push("team.read", "team.manage");
+  const invite = (
+    await h.post("team/invite", {
+      name: "Agent One",
+      email: "agent-one@example.test",
+      role: "agent",
+    })
+  ).body;
+  await h.post(
+    "team/activate",
+    { token: invite.token, password: "ai-chat-fixture-password-A1" },
+    200,
+  );
+  agent = (
+    await h.db.query(
+      "SELECT * FROM platform.company_employee_accounts WHERE id=$1",
+      [invite.accountId],
+    )
+  ).rows[0];
+});
+after(async () => h?.close());
+afterEach(() => {
+  h.state.principal = p;
+});
+test("only the company owner can use AI chat, and only when the AI module is on", async () => {
+  await h.api().get("/api/v1/ai-chat/conversations").expect(401);
+  await h.db.query(
+    "UPDATE platform.companies SET ai_enabled=false WHERE id=$1",
+    [p.companyId],
+  );
+  const res = await h.post(
+    "ai-chat/conversations",
+    req({ message: "hi" }),
+    403,
+  );
+  assert.equal(res.body.code, "ai_module_disabled");
+  await h.db.query(
+    "UPDATE platform.companies SET ai_enabled=true WHERE id=$1",
+    [p.companyId],
+  );
+  const { SessionService } =
+    await import("../dist/common/auth/session.service.js");
+  const agentPrincipal = await new SessionService(h.database, {
+    consume: async () => true,
+  }).employeeProfile(agent);
+  h.state.principal = agentPrincipal;
+  await h.get("ai-chat/conversations", 403);
+});
+test("a question that needs a tool gets a real answer and an attached table, persisted in the conversation", async () => {
+  script([
+    toolUse("t1", "list_team_members", {}),
+    [
+      ...text("Your team has one active member: Agent One."),
+      ...toolUse("t2", "render_visual", {
+        type: "table",
+        title: "Team",
+        columns: ["Name", "Role"],
+        rows: [["Agent One", "agent"]],
+      }),
+    ],
+    text(""),
+  ]);
+  const r = (
+    await h.post(
+      "ai-chat/conversations",
+      req({ message: "Who are my salespeople?" }),
+    )
+  ).body;
+  assert.ok(r.conversationId);
+  assert.equal(
+    r.message.content,
+    "Your team has one active member: Agent One.",
+  );
+  assert.deepEqual(r.message.visual, {
+    type: "table",
+    title: "Team",
+    columns: ["Name", "Role"],
+    rows: [["Agent One", "agent"]],
+  });
+  const detail = (await h.get("ai-chat/conversations/" + r.conversationId))
+    .body;
+  assert.equal(detail.messages.length, 2);
+  assert.equal(detail.messages[0].role, "user");
+  assert.equal(detail.messages[0].content, "Who are my salespeople?");
+  assert.equal(detail.messages[1].role, "assistant");
+  assert.equal(detail.messages[1].id, r.message.id);
+  const convos = (await h.get("ai-chat/conversations")).body;
+  assert.ok(convos.some((c) => c.id === r.conversationId));
+});
+test("a bare question needs no tool and gets no visual", async () => {
+  script([text("Hello! Ask me about your sales team.")]);
+  const r = (await h.post("ai-chat/conversations", req({ message: "hi" })))
+    .body;
+  assert.equal(r.message.content, "Hello! Ask me about your sales team.");
+  assert.equal(r.message.visual, null);
+});
+test("malformed render_visual input is dropped, not stored", async () => {
+  script([
+    [
+      ...text("Here you go."),
+      ...toolUse("t1", "render_visual", { type: "table" }),
+    ],
+    text(""),
+  ]);
+  const r = (await h.post("ai-chat/conversations", req({ message: "hi" })))
+    .body;
+  assert.equal(r.message.content, "Here you go.");
+  assert.equal(r.message.visual, null);
+});
+test("an unresolved agent name fails the tool call instead of making one up", async () => {
+  const calls = script([
+    toolUse("t1", "agent_performance", { agentName: "Nobody Real" }),
+    text("I couldn't find a team member named Nobody Real."),
+  ]);
+  const r = (
+    await h.post(
+      "ai-chat/conversations",
+      req({ message: "How is Nobody Real doing?" }),
+    )
+  ).body;
+  assert.equal(
+    r.message.content,
+    "I couldn't find a team member named Nobody Real.",
+  );
+  const toolResult = calls[1].messages.at(-1).content[0];
+  assert.equal(toolResult.is_error, true);
+});
+test("a retried send with the same requestId replays the stored reply without asking the model again", async () => {
+  const calls = script([text("Welcome."), text("Only answered once.")]);
+  const { conversationId } = (
+    await h.post("ai-chat/conversations", req({ message: "start" }))
+  ).body;
+  const body = req({ message: "one-shot question" });
+  const first = (
+    await h.post("ai-chat/conversations/" + conversationId + "/messages", body)
+  ).body;
+  const second = (
+    await h.post("ai-chat/conversations/" + conversationId + "/messages", body)
+  ).body;
+  assert.equal(second.message.id, first.message.id);
+  assert.equal(second.message.content, "Only answered once.");
+  assert.equal(calls.length, 2);
+});
+test("continuing a conversation sends its prior turns as history", async () => {
+  const calls = script([text("First answer."), text("Second answer.")]);
+  const { conversationId } = (
+    await h.post("ai-chat/conversations", req({ message: "First question" }))
+  ).body;
+  const r = (
+    await h.post(
+      "ai-chat/conversations/" + conversationId + "/messages",
+      req({ message: "Second question" }),
+    )
+  ).body;
+  assert.equal(r.message.content, "Second answer.");
+  const sentMessages = calls[1].messages;
+  assert.equal(sentMessages[0].content, "First question");
+  assert.equal(sentMessages[1].content, "First answer.");
+  assert.equal(sentMessages[2].content, "Second question");
+});
+test("company isolation: another company's owner cannot read or continue this conversation", async () => {
+  script([text("Private answer.")]);
+  const { conversationId } = (
+    await h.post("ai-chat/conversations", req({ message: "secret question" }))
+  ).body;
+  h.state.principal = other;
+  await h.get("ai-chat/conversations/" + conversationId, 404);
+  await h.post(
+    "ai-chat/conversations/" + conversationId + "/messages",
+    req({ message: "nosy" }),
+    404,
+  );
+});
+test("hourly and daily AI chat usage limits are enforced per owner", async () => {
+  script([text("ok")]);
+  const convo = (
+    await h.db.query(
+      "INSERT INTO tenant.ai_chat_conversations(company_id,user_id,title) VALUES($1,$2,'Flood test') RETURNING id",
+      [p.companyId, p.id],
+    )
+  ).rows[0];
+  for (let i = 0; i < 30; i++)
+    await h.db.query(
+      "INSERT INTO tenant.ai_chat_messages(company_id,conversation_id,role,content,request_id) VALUES($1,$2,'user','filler',$3)",
+      [p.companyId, convo.id, randomUUID()],
+    );
+  const res = await h.post(
+    "ai-chat/conversations/" + convo.id + "/messages",
+    req({ message: "one too many" }),
+    429,
+  );
+  assert.equal(res.body.code, "ai_usage_limit");
+});
+test("tool handlers compute real numbers from seeded CRM data", async () => {
+  const tools = h.app.get(AiChatToolsService);
+  const members = await tools.listTeamMembers(p.companyId);
+  assert.ok(members.some((m) => m.name === "Agent One" && m.isSalesRole));
+  const agentId = (
+    await h.db.query(
+      "SELECT id FROM tenant.users WHERE company_id=$1 AND name='Agent One'",
+      [p.companyId],
+    )
+  ).rows[0].id;
+  const coldCall = (
+    await h.db.query(
+      "INSERT INTO tenant.cold_calls(company_id,name,phone,owner_user_id,created_by) VALUES($1,'Test Contact','+12025550199',$2,$2) RETURNING id",
+      [p.companyId, agentId],
+    )
+  ).rows[0];
+  await h.db.query(
+    "INSERT INTO tenant.cold_call_activities(company_id,cold_call_id,actor_id,kind,outcome,created_at) VALUES($1,$2,$3,'call','interested',now())",
+    [p.companyId, coldCall.id, agentId],
+  );
+  const today = await tools.coldCallsByAgent(
+    p.companyId,
+    "Agent One",
+    undefined,
+  );
+  assert.equal(today.agents.find((a) => a.name === "Agent One").calls, 1);
+  assert.equal(
+    today.agents.find((a) => a.name === "Agent One").outcomes.interested,
+    1,
+  );
+  const perf = await tools.agentPerformance(p.companyId, "Agent One", 30);
+  assert.equal(perf.agents[0].calls, 1);
+  const last = await tools.lastSoldDeal(p.companyId);
+  assert.equal(last, null);
+  const board = await tools.teamSalesLeaderboard(p.companyId, 90);
+  assert.ok(Array.isArray(board.teams));
+  await assert.rejects(
+    () => tools.agentPerformance(p.companyId, "Someone Who Does Not Exist", 30),
+    /No team member matches/,
+  );
+});
