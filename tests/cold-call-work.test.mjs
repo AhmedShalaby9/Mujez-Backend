@@ -408,3 +408,30 @@ test("an answered call needs the agent's feedback, keeps it in history and keeps
   );
   assert.equal((await detail(r)).item.outcome, "answered");
 });
+test("the cold calls list shows each contact's latest comment, skipping calls logged without one", async () => {
+  const r = await contact("Last comment contact");
+  const row = async () =>
+    (
+      await h.get(
+        "cold-calls?status=all&q=" + encodeURIComponent("Last comment contact"),
+      )
+    ).body.items.find((x) => x.id === r.id);
+  assert.equal((await row()).lastComment, null);
+  await h.post(
+    "cold-calls/" + r.id + "/calls",
+    b({ version: 0, outcome: "answered", notes: "Wants a villa in Zayed." }),
+  );
+  await h.post(
+    "cold-calls/" + r.id + "/calls",
+    b({ version: 1, outcome: "no_answer" }),
+  );
+  const x = await row();
+  assert.equal(x.lastComment, "Wants a villa in Zayed.");
+  assert.equal(x.lastCommentBy, "ColdLead");
+  assert.ok(x.lastCommentAt);
+  await h.post(
+    "cold-calls/" + r.id + "/notes",
+    b({ version: 2, notes: "Sent the brochure on WhatsApp." }),
+  );
+  assert.equal((await row()).lastComment, "Sent the brochure on WhatsApp.");
+});
