@@ -1,7 +1,11 @@
-import type Anthropic from "@anthropic-ai/sdk";
+import type { KimiTool } from "../../infrastructure/ai/kimi.client.js";
 /** Read-only CRM lookups the assistant can call. Every one is scoped to the
  * asking admin's own company -- see AiChatToolsService. */
-export const CRM_TOOLS: Anthropic.Tool[] = [
+const DEFS: {
+  name: string;
+  description: string;
+  input_schema: Record<string, unknown>;
+}[] = [
   {
     name: "list_team_members",
     description:
@@ -125,3 +129,11 @@ export const CRM_TOOLS: Anthropic.Tool[] = [
     },
   },
 ];
+export const CRM_TOOLS: KimiTool[] = DEFS.map((d) => ({
+  type: "function",
+  function: {
+    name: d.name,
+    description: d.description,
+    parameters: d.input_schema,
+  },
+}));

@@ -7,19 +7,22 @@ import {
   ServiceUnavailableException,
 } from "@nestjs/common";
 import type { PoolClient } from "pg";
-import type Anthropic from "@anthropic-ai/sdk";
 import { DatabaseService } from "../../infrastructure/database/database.service.js";
 import { SalesService } from "../sales/leads/sales.service.js";
 import { requireAiModule } from "../../common/auth/company-modules.js";
 import type { Principal } from "../../common/auth/access.js";
 import {
-  ANTHROPIC_CLIENT,
-  type AnthropicClient,
-} from "../../infrastructure/ai/anthropic-client.js";
+  KIMI_CHAT_CLIENT,
+  type KimiChatClient,
+} from "../../infrastructure/ai/kimi-chat-client.js";
+import {
+  KimiError,
+  type KimiAssistantMessage,
+  type KimiChatMessage,
+} from "../../infrastructure/ai/kimi.client.js";
 import { AiChatToolsService } from "./ai-chat-tools.service.js";
 import { CRM_TOOLS } from "./ai-chat-tool-defs.js";
 import type { AiChatSend } from "./ai-chat.dto.js";
-const MODEL = "claude-opus-5-5";
 const MAX_TOOL_ITERATIONS = 6;
 const SYSTEM_PROMPT = `You are the AI assistant built into this real-estate CRM, answering the company owner's questions about their own sales team, agents, cold calls and deals.
 Use the provided tools to look up real numbers before answering -- never guess or invent a name, count or amount. If a tool returns no match (e.g. an unknown agent name), say so plainly instead of making one up.
@@ -39,7 +42,7 @@ export class AiChatService {
     private readonly db: DatabaseService,
     private readonly sales: SalesService,
     private readonly tools: AiChatToolsService,
-    @Inject(ANTHROPIC_CLIENT) private readonly client: AnthropicClient,
+    @Inject(KIMI_CHAT_CLIENT) private readonly client: KimiChatClient,
   ) {}
   private async access(p: Principal) {
     if (
@@ -131,7 +134,7 @@ export class AiChatService {
     });
     return { message: await this.turn(p, conversationId, b) };
   }
-  /** Persists (or reuses) the user's turn, runs the Claude tool loop with no
+  /** Persists (or reuses) the user's turn, runs the Kimi tool loop with no
    * open DB transaction -- it can take several seconds -- then persists the
    * reply. A retried requestId replays the stored reply if one exists, or
    * re-runs the turn (never double-inserts the user message) otherwise. */
@@ -190,7 +193,8 @@ export class AiChatService {
     history: { role: "user" | "assistant"; content: string }[],
     userMessage: string,
   ): Promise<{ content: string; visual: AiChatVisual | null }> {
-    const messages: Anthropic.MessageParam[] = [
+    const messages: KimiChatMessage[] = [
+      { role: "system", content: SYSTEM_PROMPT },
       ...history.map((m) => ({ role: m.role, content: m.content })),
       { role: "user", content: userMessage },
     ];
@@ -200,30 +204,29 @@ export class AiChatService {
     // turn, not just the final one with no more tool calls.
     const textParts: string[] = [];
     for (let i = 0; i < MAX_TOOL_ITERATIONS; i++) {
-      let response: Anthropic.Message;
+      let response: KimiAssistantMessage;
       try {
-        response = await this.client.messages.create({
-          model: MODEL,
-          max_tokens: 4096,
-          system: SYSTEM_PROMPT,
-          tools: CRM_TOOLS,
-          messages,
-        });
-      } catch {
+        response = (
+          await this.client.chat({
+            messages,
+            tools: CRM_TOOLS,
+            maxTokens: 4096,
+          })
+        ).message;
+      } catch (e) {
         throw new ServiceUnavailableException(
-          "The AI assistant is temporarily unavailable",
+          e instanceof KimiError && e.kind === "configuration"
+            ? {
+                code: "ai_not_configured",
+                message: "The AI assistant is not configured",
+              }
+            : "The AI assistant is temporarily unavailable",
         );
       }
-      const text = response.content
-        .filter((block): block is Anthropic.TextBlock => block.type === "text")
-        .map((block) => block.text)
-        .join("\n")
-        .trim();
+      const text = response.content.trim();
       if (text) textParts.push(text);
-      const toolUses = response.content.filter(
-        (block): block is Anthropic.ToolUseBlock => block.type === "tool_use",
-      );
-      if (!toolUses.length) {
+      const toolCalls = response.tool_calls ?? [];
+      if (!toolCalls.length) {
         return {
           content:
             textParts.join("\n\n") ||
@@ -231,14 +234,25 @@ export class AiChatService {
           visual,
         };
       }
-      messages.push({ role: "assistant", content: response.content });
-      const results: Anthropic.ToolResultBlockParam[] = [];
-      for (const call of toolUses) {
-        if (call.name === "render_visual") {
-          visual = parseVisual(call.input);
-          results.push({
-            type: "tool_result",
-            tool_use_id: call.id,
+      messages.push(response);
+      for (const call of toolCalls) {
+        let input: Record<string, any> = {};
+        try {
+          const parsed = JSON.parse(call.function.arguments || "{}");
+          if (parsed && typeof parsed === "object") input = parsed;
+        } catch {
+          messages.push({
+            role: "tool",
+            tool_call_id: call.id,
+            content: "Error: tool arguments were not valid JSON.",
+          });
+          continue;
+        }
+        if (call.function.name === "render_visual") {
+          visual = parseVisual(input);
+          messages.push({
+            role: "tool",
+            tool_call_id: call.id,
             content: visual
               ? "Visual attached."
               : "Invalid visual input; skipped.",
@@ -248,24 +262,23 @@ export class AiChatService {
         try {
           const result = await this.tools.execute(
             companyId,
-            call.name,
-            (call.input as Record<string, any>) ?? {},
+            call.function.name,
+            input,
           );
-          results.push({
-            type: "tool_result",
-            tool_use_id: call.id,
+          messages.push({
+            role: "tool",
+            tool_call_id: call.id,
             content: JSON.stringify(result),
           });
         } catch (e) {
-          results.push({
-            type: "tool_result",
-            tool_use_id: call.id,
-            is_error: true,
-            content: e instanceof Error ? e.message : "Tool failed",
+          messages.push({
+            role: "tool",
+            tool_call_id: call.id,
+            content:
+              "Error: " + (e instanceof Error ? e.message : "Tool failed"),
           });
         }
       }
-      messages.push({ role: "user", content: results });
     }
     return {
       content:
