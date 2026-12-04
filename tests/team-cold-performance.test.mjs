@@ -127,6 +127,7 @@ test("all six outcomes use immutable call history and Cairo midnight period boun
   const s = p.coldCalls.items.find((x) => x.id === member.id);
   assert.equal(s.calls, 6);
   assert.deepEqual(s.outcomes, {
+    answered: 0,
     no_answer: 1,
     busy: 1,
     wrong_number: 1,
