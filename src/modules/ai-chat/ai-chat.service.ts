@@ -22,8 +22,18 @@ import {
 } from "../../infrastructure/ai/kimi.client.js";
 import { AiChatToolsService } from "./ai-chat-tools.service.js";
 import { CRM_TOOLS } from "./ai-chat-tool-defs.js";
-import type { AiChatSend } from "./ai-chat.dto.js";
+import type { AiChatSend, AiChatUpdate } from "./ai-chat.dto.js";
 const MAX_TOOL_ITERATIONS = 6;
+const HOURLY_LIMIT = 30;
+const DAILY_LIMIT = 150;
+/** The CRM areas each tool reads, shown as "data used" on every chat. */
+const TOOL_AREAS: Record<string, string[]> = {
+  list_team_members: ["team"],
+  agent_performance: ["team", "leads"],
+  cold_calls_by_agent: ["cold_calls"],
+  last_sold_deal: ["sales"],
+  team_sales_leaderboard: ["team", "sales"],
+};
 const SYSTEM_PROMPT = `You are the AI assistant built into this real-estate CRM, answering the company owner's questions about their own sales team, agents, cold calls and deals.
 Use the provided tools to look up real numbers before answering -- never guess or invent a name, count or amount. If a tool returns no match (e.g. an unknown agent name), say so plainly instead of making one up.
 Answer in the same language the owner asked in (Arabic or English), in clear prose.
@@ -44,15 +54,17 @@ export class AiChatService {
     private readonly tools: AiChatToolsService,
     @Inject(KIMI_CHAT_CLIENT) private readonly client: KimiChatClient,
   ) {}
+  /** The company owner, and company admins (sales_admin), may use the chat;
+   * each person only ever sees their own chats. */
   private async access(p: Principal) {
-    if (
-      p.pool !== "company_admin" ||
-      p.role !== "company_owner" ||
-      p.scope !== "company" ||
-      p.workspace
-    )
-      throw new ForbiddenException("Company owner access required");
-    await this.sales.access(p, "reports.read");
+    const owner = p.pool === "company_admin" && p.role === "company_owner";
+    const admin =
+      p.pool === "company_user" &&
+      (p.roles ?? [p.role]).includes("sales_admin");
+    if ((!owner && !admin) || p.scope !== "company" || p.workspace)
+      throw new ForbiddenException("Company owner or admin access required");
+    // sales_admin has broad company access by role, without reports.read.
+    if (owner) await this.sales.access(p, "reports.read");
     await requireAiModule(this.db, p.companyId);
   }
   async listConversations(p: Principal) {
@@ -62,7 +74,11 @@ export class AiChatService {
       async (c) =>
         (
           await c.query(
-            `SELECT id,title,created_at AS "createdAt",updated_at AS "updatedAt" FROM tenant.ai_chat_conversations WHERE company_id=$1 AND user_id=$2 ORDER BY updated_at DESC LIMIT 100`,
+            `SELECT cv.id,cv.title,cv.pinned,cv.created_at AS "createdAt",cv.updated_at AS "updatedAt",
+               (SELECT m.content FROM tenant.ai_chat_messages m WHERE m.company_id=cv.company_id AND m.conversation_id=cv.id AND m.role='user' ORDER BY m.created_at,m.id LIMIT 1) AS "firstQuestion",
+               (SELECT count(*)::int FROM tenant.ai_chat_messages m WHERE m.company_id=cv.company_id AND m.conversation_id=cv.id AND m.role='user') AS "questionCount",
+               ARRAY(SELECT DISTINCT a FROM tenant.ai_chat_messages m CROSS JOIN LATERAL unnest(m.areas) a WHERE m.company_id=cv.company_id AND m.conversation_id=cv.id ORDER BY a) AS areas
+             FROM tenant.ai_chat_conversations cv WHERE cv.company_id=$1 AND cv.user_id=$2 ORDER BY cv.updated_at DESC LIMIT 500`,
             [p.companyId, p.id],
           )
         ).rows,
@@ -74,11 +90,75 @@ export class AiChatService {
       const convo = await this.conversation(c, p, id);
       const messages = (
         await c.query(
-          `SELECT id,role,content,visual,created_at AS "createdAt" FROM tenant.ai_chat_messages WHERE company_id=$1 AND conversation_id=$2 ORDER BY created_at,id`,
+          `SELECT id,role,content,visual,areas,created_at AS "createdAt" FROM tenant.ai_chat_messages WHERE company_id=$1 AND conversation_id=$2 ORDER BY created_at,id`,
           [p.companyId, id],
         )
       ).rows;
-      return { id: convo.id, title: convo.title, messages };
+      return {
+        id: convo.id,
+        title: convo.title,
+        pinned: convo.pinned,
+        createdAt: convo.created_at,
+        updatedAt: convo.updated_at,
+        messages,
+      };
+    });
+  }
+  async update(p: Principal, id: string, b: AiChatUpdate) {
+    await this.access(p);
+    return this.db.tenant(p.companyId!, async (c) => {
+      await this.conversation(c, p, id);
+      const row = (
+        await c.query(
+          `UPDATE tenant.ai_chat_conversations SET title=COALESCE($3,title),pinned=COALESCE($4,pinned),version=version+1 WHERE company_id=$1 AND id=$2 RETURNING id,title,pinned`,
+          [p.companyId, id, b.title?.trim() || null, b.pinned ?? null],
+        )
+      ).rows[0];
+      return row;
+    });
+  }
+  /** Deletes one or several of the caller's own chats; ids that are not
+   * theirs are ignored, so another person's chat can never be removed. */
+  async remove(p: Principal, ids: string[]) {
+    await this.access(p);
+    return this.db.tenant(p.companyId!, async (c) => {
+      const own = (
+        await c.query(
+          "SELECT id FROM tenant.ai_chat_conversations WHERE company_id=$1 AND user_id=$2 AND id=ANY($3::uuid[])",
+          [p.companyId, p.id, ids],
+        )
+      ).rows.map((r) => r.id);
+      if (own.length) {
+        await c.query(
+          "DELETE FROM tenant.ai_chat_messages WHERE company_id=$1 AND conversation_id=ANY($2::uuid[])",
+          [p.companyId, own],
+        );
+        await c.query(
+          "DELETE FROM tenant.ai_chat_conversations WHERE company_id=$1 AND id=ANY($2::uuid[])",
+          [p.companyId, own],
+        );
+      }
+      return { deleted: own.length };
+    });
+  }
+  /** Questions asked today and this hour against the per-person limits. */
+  async usage(p: Principal) {
+    await this.access(p);
+    return this.db.tenant(p.companyId!, async (c) => {
+      const r = (
+        await c.query(
+          `SELECT count(*) FILTER(WHERE m.created_at>now()-interval '1 hour')::int hourly,count(*)::int daily
+           FROM tenant.ai_chat_messages m JOIN tenant.ai_chat_conversations cv ON cv.company_id=m.company_id AND cv.id=m.conversation_id
+           WHERE m.company_id=$1 AND cv.user_id=$2 AND m.role='user' AND m.created_at>now()-interval '1 day'`,
+          [p.companyId, p.id],
+        )
+      ).rows[0];
+      return {
+        daily: r.daily,
+        dailyLimit: DAILY_LIMIT,
+        hourly: r.hourly,
+        hourlyLimit: HOURLY_LIMIT,
+      };
     });
   }
   private async conversation(c: PoolClient, p: Principal, id: string) {
@@ -100,7 +180,7 @@ export class AiChatService {
         [p.companyId, p.id],
       )
     ).rows[0];
-    if (limits.hourly >= 30 || limits.daily >= 150)
+    if (limits.hourly >= HOURLY_LIMIT || limits.daily >= DAILY_LIMIT)
       throw new HttpException(
         {
           code: "ai_usage_limit",
@@ -149,7 +229,7 @@ export class AiChatService {
       if (existingUser) {
         const reply = (
           await c.query(
-            `SELECT id,content,visual,created_at AS "createdAt" FROM tenant.ai_chat_messages WHERE company_id=$1 AND conversation_id=$2 AND role='assistant' AND created_at>$3 ORDER BY created_at LIMIT 1`,
+            `SELECT id,content,visual,areas,created_at AS "createdAt" FROM tenant.ai_chat_messages WHERE company_id=$1 AND conversation_id=$2 AND role='assistant' AND created_at>$3 ORDER BY created_at LIMIT 1`,
             [p.companyId, conversationId, existingUser.created_at],
           )
         ).rows[0];
@@ -169,7 +249,7 @@ export class AiChatService {
       return { history };
     });
     if ("replay" in prepared) return prepared.replay;
-    const { content, visual } = await this.converse(
+    const { content, visual, areas } = await this.converse(
       p.companyId!,
       prepared.history,
       b.message,
@@ -177,8 +257,8 @@ export class AiChatService {
     return this.db.tenant(p.companyId!, async (c) => {
       const row = (
         await c.query(
-          `INSERT INTO tenant.ai_chat_messages(company_id,conversation_id,role,content,visual) VALUES($1,$2,'assistant',$3,$4) RETURNING id,content,visual,created_at AS "createdAt"`,
-          [p.companyId, conversationId, content, visual ?? null],
+          `INSERT INTO tenant.ai_chat_messages(company_id,conversation_id,role,content,visual,areas) VALUES($1,$2,'assistant',$3,$4,$5) RETURNING id,content,visual,areas,created_at AS "createdAt"`,
+          [p.companyId, conversationId, content, visual ?? null, areas],
         )
       ).rows[0];
       await c.query(
@@ -192,13 +272,18 @@ export class AiChatService {
     companyId: string,
     history: { role: "user" | "assistant"; content: string }[],
     userMessage: string,
-  ): Promise<{ content: string; visual: AiChatVisual | null }> {
+  ): Promise<{
+    content: string;
+    visual: AiChatVisual | null;
+    areas: string[];
+  }> {
     const messages: KimiChatMessage[] = [
       { role: "system", content: SYSTEM_PROMPT },
       ...history.map((m) => ({ role: m.role, content: m.content })),
       { role: "user", content: userMessage },
     ];
     let visual: AiChatVisual | null = null;
+    const used = new Set<string>();
     // A turn that also calls a tool (e.g. render_visual alongside its
     // explanation) still has text worth keeping -- collect it from every
     // turn, not just the final one with no more tool calls.
@@ -232,6 +317,7 @@ export class AiChatService {
             textParts.join("\n\n") ||
             "I wasn't able to put together an answer for that -- try rephrasing the question.",
           visual,
+          areas: [...used].sort(),
         };
       }
       messages.push(response);
@@ -259,6 +345,7 @@ export class AiChatService {
           });
           continue;
         }
+        for (const a of TOOL_AREAS[call.function.name] ?? []) used.add(a);
         try {
           const result = await this.tools.execute(
             companyId,
@@ -284,6 +371,7 @@ export class AiChatService {
       content:
         "I couldn't finish answering that in time -- try asking again, perhaps more narrowly.",
       visual,
+      areas: [...used].sort(),
     };
   }
 }

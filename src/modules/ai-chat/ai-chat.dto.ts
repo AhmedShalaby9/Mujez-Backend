@@ -1,4 +1,13 @@
-import { IsString, Length } from "class-validator";
+import {
+  ArrayMaxSize,
+  ArrayMinSize,
+  IsArray,
+  IsBoolean,
+  IsOptional,
+  IsString,
+  IsUUID,
+  Length,
+} from "class-validator";
 import { ApiProperty } from "@nestjs/swagger";
 import { SalesRequest } from "../sales/leads/leads.dto.js";
 export class AiChatSend extends SalesRequest {
@@ -6,4 +15,23 @@ export class AiChatSend extends SalesRequest {
   @Length(1, 4000)
   @ApiProperty()
   declare message: string;
+}
+export class AiChatUpdate {
+  @IsOptional()
+  @IsString()
+  @Length(1, 120)
+  @ApiProperty({ required: false })
+  title?: string;
+  @IsOptional()
+  @IsBoolean()
+  @ApiProperty({ required: false })
+  pinned?: boolean;
+}
+export class AiChatDelete {
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(200)
+  @IsUUID("all", { each: true })
+  @ApiProperty({ type: [String] })
+  ids!: string[];
 }
