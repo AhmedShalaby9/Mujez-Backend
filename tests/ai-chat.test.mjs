@@ -434,6 +434,9 @@ test("AI actions: the model prepares a prefilled form, matches agents and leads,
   assert.equal(a.values.name, "Ahmed Samir");
   assert.equal(a.values.budgetEgp, 5000000);
   assert.equal(a.values.source, "social");
+  // Free text is not a unit type: it is kept as the first comment instead.
+  assert.equal(a.values.want, undefined);
+  assert.equal(a.values.comment, "Looking for: 2BR in New Cairo");
   assert.equal(a.agentMatched, "Agent One");
   const agentId = (
     await h.db.query(
@@ -449,7 +452,7 @@ test("AI actions: the model prepares a prefilled form, matches agents and leads,
       requestId: randomUUID(),
       name: a.values.name,
       phone: a.values.phone,
-      want: a.values.want,
+      want: a.values.want ?? "",
       source: a.values.source,
       ownerId: a.values.ownerId,
     })

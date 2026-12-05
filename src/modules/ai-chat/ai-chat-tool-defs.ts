@@ -1,4 +1,5 @@
 import type { KimiTool } from "../../infrastructure/ai/kimi.client.js";
+import { UNIT_TYPES } from "../sales/leads/leads.dto.js";
 /** Read-only CRM lookups the assistant can call. Every one is scoped to the
  * asking admin's own company -- see AiChatToolsService. */
 const DEFS: {
@@ -105,8 +106,9 @@ const DEFS: {
         email: { type: "string", description: "create_lead: email." },
         want: {
           type: "string",
+          enum: [...UNIT_TYPES],
           description:
-            "create_lead: what the client is looking for (e.g. '3BR apartment in New Cairo').",
+            "create_lead (optional): the unit type the client wants. Put any other wishes (bedrooms, area, compound) in comment.",
         },
         budgetEgp: {
           type: "number",
@@ -132,7 +134,8 @@ const DEFS: {
         },
         comment: {
           type: "string",
-          description: "create_lead: a first comment on the lead.",
+          description:
+            "create_lead: a first comment, e.g. what they are looking for in their own words (bedrooms, area, compound).",
         },
         agentName: {
           type: "string",
