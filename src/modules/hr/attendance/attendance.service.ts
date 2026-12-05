@@ -73,6 +73,8 @@ const recordDto = (r: any) =>
       }
     : null;
 /** The schedule an Attendance-module company starts with; the admin can edit it. */
+/** How early before the shift starts an employee may check in. */
+const EARLY_CHECK_IN_MS = 30 * 60000;
 const DEFAULT_SCHEDULE = {
   name: "Default",
   workdays: [6, 0, 1, 2, 3, 4],
@@ -606,13 +608,21 @@ export class AttendanceService {
         throw new BadRequestException(
           "Ask your admin to assign a work schedule first",
         );
-      if (
-        now.getTime() < shift.start.getTime() - 4 * 3600000 ||
-        now.getTime() > shift.end.getTime() + 4 * 3600000
-      )
-        throw new BadRequestException(
-          "Outside the check-in window. Request a correction.",
-        );
+      // Check-in opens 30 minutes before the shift and stays open after it
+      // (arriving after start + grace is reported as late).
+      const opensAt = shift.start.getTime() - EARLY_CHECK_IN_MS;
+      if (now.getTime() < opensAt) {
+        const time = new Intl.DateTimeFormat("en-GB", {
+          timeZone: "Africa/Cairo",
+          hour: "2-digit",
+          minute: "2-digit",
+        }).format(new Date(opensAt));
+        throw new BadRequestException({
+          code: "check_in_not_open",
+          message: `Check-in opens at ${time} (Cairo time), 30 minutes before your shift.`,
+          opensAt: new Date(opensAt).toISOString(),
+        });
+      }
       if (
         (
           await c.query(
@@ -918,8 +928,8 @@ export class AttendanceService {
       if (
         start > now ||
         (end && end > now) ||
-        start.getTime() < shift.start.getTime() - 4 * 3600000 ||
-        start.getTime() > shift.end.getTime() + 4 * 3600000 ||
+        start.getTime() < shift.start.getTime() - EARLY_CHECK_IN_MS ||
+        start.getTime() > shift.end.getTime() + 24 * 3600000 ||
         (end &&
           (end <= start || end.getTime() - start.getTime() > 36 * 3600000))
       )
