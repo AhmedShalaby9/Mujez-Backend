@@ -64,8 +64,6 @@ const input = (suffix) => ({
   type: "brokerage",
   city: "Cairo",
   adminEmail: "welcome-" + suffix + "@example.test",
-  phone: "",
-  website: "",
   plan: "starter",
 });
 async function create(suffix) {

@@ -36,8 +36,6 @@ export function companyDto(c: any) {
     type: c.company_type,
     city: c.city,
     adminEmail: c.admin_email,
-    phone: c.phone,
-    website: c.website,
     hrEnabled: c.hr_enabled,
     attendanceEnabled: c.attendance_enabled,
     financeEnabled: c.finance_enabled,
@@ -59,9 +57,6 @@ export function companyDto(c: any) {
     workspacePath: "/company/dashboard",
     country: c.country ?? "EG",
     address: c.address ?? "",
-    companyEmail: c.company_email ?? null,
-    taxNumber: c.tax_number ?? "",
-    crNumber: c.cr_number ?? "",
     ownerProfile: c.owner_profile ?? {},
     cycle: c.subscription_cycle ?? null,
     users: c.users ?? 0,
@@ -151,7 +146,7 @@ export class CompaniesService {
         const id = randomUUID();
         const row = (
           await c.query(
-            `INSERT INTO platform.companies(id,public_id,slug,name,company_type,city,admin_email,phone,website,selected_plan,status,country,address,company_email,tax_number,cr_number,owner_profile,hr_enabled,finance_enabled,ai_enabled,max_users,attendance_enabled) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'active',$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21) RETURNING *`,
+            `INSERT INTO platform.companies(id,public_id,slug,name,company_type,city,admin_email,selected_plan,status,country,address,owner_profile,hr_enabled,finance_enabled,ai_enabled,max_users,attendance_enabled) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'active',$9,$10,$11,$12,$13,$14,$15,$16) RETURNING *`,
             [
               id,
               "MJ-" + id.toUpperCase(),
@@ -160,14 +155,9 @@ export class CompaniesService {
               input.type,
               input.city.trim(),
               input.adminEmail.toLowerCase(),
-              input.phone,
-              input.website,
               input.customContract ? "custom" : input.plan,
               input.country ?? "EG",
               input.address ?? "",
-              input.companyEmail ?? null,
-              input.taxNumber ?? "",
-              input.crNumber ?? "",
               input.owner ?? {},
               input.hrEnabled ?? false,
               input.financeEnabled ?? false,
@@ -406,7 +396,7 @@ export class CompaniesService {
           throw new ConflictException("Archived company is read-only");
         return (
           await c.query(
-            `UPDATE platform.companies SET slug=$2,name=$3,company_type=$4,city=$5,admin_email=$6,phone=$7,website=$8,selected_plan=$9,country=coalesce($10,country),address=coalesce($11,address),company_email=coalesce($12,company_email),tax_number=coalesce($13,tax_number),cr_number=coalesce($14,cr_number),hr_enabled=coalesce($15,hr_enabled),finance_enabled=coalesce($16,finance_enabled),ai_enabled=coalesce($17,ai_enabled),max_users=coalesce($18,max_users),attendance_enabled=coalesce($19,attendance_enabled),updated_at=now(),version=version+1 WHERE id=$1 RETURNING *`,
+            `UPDATE platform.companies SET slug=$2,name=$3,company_type=$4,city=$5,admin_email=$6,selected_plan=$7,country=coalesce($8,country),address=coalesce($9,address),hr_enabled=coalesce($10,hr_enabled),finance_enabled=coalesce($11,finance_enabled),ai_enabled=coalesce($12,ai_enabled),max_users=coalesce($13,max_users),attendance_enabled=coalesce($14,attendance_enabled),updated_at=now(),version=version+1 WHERE id=$1 RETURNING *`,
             [
               b.id,
               input.slug,
@@ -414,14 +404,9 @@ export class CompaniesService {
               input.type,
               input.city.trim(),
               input.adminEmail.toLowerCase(),
-              input.phone,
-              input.website,
               input.plan,
               input.country ?? null,
               input.address ?? null,
-              input.companyEmail ?? null,
-              input.taxNumber ?? null,
-              input.crNumber ?? null,
               input.hrEnabled ?? null,
               input.financeEnabled ?? null,
               input.aiEnabled ?? null,

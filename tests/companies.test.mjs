@@ -60,8 +60,6 @@ const input = {
   type: "brokerage",
   city: "Cairo",
   adminEmail: "contact@example.com",
-  phone: "",
-  website: "",
   plan: "starter",
 };
 test("create persists company with audit/outbox, real owner and queued welcome email", async () => {
@@ -70,7 +68,12 @@ test("create persists company with audit/outbox, real owner and queued welcome e
   assert.equal(company.users, 1);
   assert.equal(company.ownerProvisioned, true);
   assert.deepEqual(
-    (await db.query("SELECT name FROM tenant.roles WHERE company_id=$1 AND key='company_owner'", [company.uuid])).rows[0].name,
+    (
+      await db.query(
+        "SELECT name FROM tenant.roles WHERE company_id=$1 AND key='company_owner'",
+        [company.uuid],
+      )
+    ).rows[0].name,
     { en: "Admin", ar: "المسؤول" },
   );
   assert.equal(company.subscription.status, "active");
@@ -298,9 +301,12 @@ test("company profile, administrator and annual billing persist atomically", asy
   );
   assert.equal(c.country, "SA");
   assert.equal(c.address, "Business address");
-  assert.equal(c.companyEmail, "company-profile@example.test");
-  assert.equal(c.taxNumber, "TAX-123");
-  assert.equal(c.crNumber, "CR-123");
+  // Retired fields are accepted from older clients but neither stored nor returned.
+  assert.equal(c.companyEmail, undefined);
+  assert.equal(c.taxNumber, undefined);
+  assert.equal(c.crNumber, undefined);
+  assert.equal(c.phone, undefined);
+  assert.equal(c.website, undefined);
   assert.equal(c.ownerProfile.name, "Actual Owner");
   assert.equal(c.cycle, "annual");
   assert.equal(c.subscriptionStatus, "active");
