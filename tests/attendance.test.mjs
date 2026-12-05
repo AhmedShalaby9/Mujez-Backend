@@ -557,3 +557,49 @@ test("former managers cannot review requests after team membership changes", asy
     b({ version: 1, action: "approve", note: "HR verified overnight shift" }),
   );
 });
+test("check-in opens 30 minutes before the shift and stays open after it; check-out is any time", async () => {
+  h.state.principal = owner;
+  const day = (
+    await h.post(
+      "attendance/schedules",
+      b({
+        name: "Nine to five",
+        workdays: [0, 1, 2, 3, 4],
+        startMinute: 540,
+        endMinute: 1020,
+        graceMinutes: 0,
+      }),
+    )
+  ).body;
+  now = new Date("2026-12-05T10:00:00Z");
+  await h.post(
+    "attendance/assignments",
+    b({ scheduleId: day.id, target: "all", effectiveFrom: "2026-12-05" }),
+  );
+  h.state.principal = staffP;
+  // Sunday 2026-12-06, shift 09:00-17:00 Cairo (UTC+2).
+  now = new Date("2026-12-06T06:00:00Z"); // 08:00 Cairo
+  const early = await h.post("attendance/punch", b({ action: "in" }), 400);
+  assert.equal(early.body.code, "check_in_not_open");
+  assert.match(early.body.message, /08:30/);
+  now = new Date("2026-12-06T06:30:00Z"); // 08:30 Cairo
+  const inn = (await h.post("attendance/punch", b({ action: "in" }))).body;
+  assert.equal(inn.workDate, "2026-12-06");
+  now = new Date("2026-12-06T21:30:00Z"); // 23:30 Cairo, long after the shift
+  await h.post("attendance/punch", b({ action: "out" }));
+  // Monday: arriving at 22:00 Cairo, well after the shift, is still allowed.
+  now = new Date("2026-12-07T20:00:00Z");
+  const late = (await h.post("attendance/punch", b({ action: "in" }))).body;
+  assert.equal(late.workDate, "2026-12-07");
+  now = new Date("2026-12-07T20:30:00Z");
+  await h.post("attendance/punch", b({ action: "out" }));
+  h.state.principal = owner;
+  const items = (
+    await h.get("attendance/report?view=company&from=2026-12-06&to=2026-12-07")
+  ).body.items.filter((x) => x.employee === "AttendanceStaff");
+  const byDate = Object.fromEntries(items.map((x) => [x.date, x]));
+  assert.equal(byDate["2026-12-06"].status, "present");
+  assert.equal(byDate["2026-12-06"].lateMinutes, 0);
+  assert.equal(byDate["2026-12-07"].status, "late");
+  assert.equal(byDate["2026-12-07"].lateMinutes, 13 * 60);
+});
