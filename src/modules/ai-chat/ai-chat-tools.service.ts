@@ -3,6 +3,7 @@ import type { PoolClient } from "pg";
 import { DatabaseService } from "../../infrastructure/database/database.service.js";
 import { TEAM_MEMBER_ROLES } from "../../common/auth/company-roles.js";
 import { CALL_OUTCOMES } from "../sales/cold-calls/cold-calls.dto.js";
+import { UNIT_TYPES } from "../sales/leads/leads.dto.js";
 /** Every read here is scoped to one company_id and never writes -- the admin
  * can ask about any of their own agents or teams, never another company's. */
 @Injectable()
@@ -90,7 +91,16 @@ export class AiChatToolsService {
         put("name", text(input.name, 160));
         put("phone", text(input.phone, 40));
         put("email", text(input.email, 254));
-        put("want", text(input.want, 1000));
+        const want = text(input.want, 1000);
+        const unit = want
+          ? UNIT_TYPES.find((u) => u.toLowerCase() === want.toLowerCase())
+          : undefined;
+        put("want", unit);
+        // Free-text wishes are kept as the comment rather than lost.
+        if (want && !unit)
+          input.comment = ["Looking for: " + want, text(input.comment, 1800)]
+            .filter(Boolean)
+            .join("\n");
         put(
           "budgetEgp",
           Number.isFinite(budget) && budget > 0
