@@ -102,9 +102,13 @@ export class CompanyInput {
   @IsOptional() @IsUUID() planVersionId?: string;
   @IsOptional() @IsISO31661Alpha2() country?: string;
   @IsOptional() @IsString() @MaxLength(500) address?: string;
-  @IsOptional() @IsEmail() @MaxLength(254) companyEmail?: string;
+  /** Retired fields (dropped in migration 105): still accepted from older
+   * dashboards and saved drafts so they keep working, but ignored. */
+  @IsOptional() @IsString() @MaxLength(254) companyEmail?: string;
   @IsOptional() @IsString() @MaxLength(80) taxNumber?: string;
   @IsOptional() @IsString() @MaxLength(80) crNumber?: string;
+  @IsOptional() @IsString() @MaxLength(40) phone?: string;
+  @IsOptional() @IsString() @MaxLength(250) website?: string;
   @IsOptional()
   @ValidateNested()
   @Type(() => OwnerProfileInput)
@@ -149,17 +153,6 @@ export class CompanyInput {
   @ApiProperty()
   @Transform(({ value }) => (typeof value === "string" ? value.trim() : value))
   declare adminEmail: string;
-  @IsString()
-  @MaxLength(40)
-  @ApiProperty()
-  @Transform(({ value }) => (typeof value === "string" ? value.trim() : value))
-  declare phone: string;
-  @IsString()
-  @MaxLength(250)
-  @Matches(/^(https?:\/\/[^\s]+|[^\s:/]+\.[^\s/]+|)$/)
-  @ApiProperty()
-  @Transform(({ value }) => (typeof value === "string" ? value.trim() : value))
-  declare website: string;
   @ValidateIf((o) => !o.customContract || o.plan !== undefined)
   @IsIn(["starter", "pro", "business", "enterprise", "custom"])
   @ApiProperty({ required: false })

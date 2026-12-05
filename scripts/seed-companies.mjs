@@ -54,8 +54,6 @@ try {
         type,
         city,
         adminEmail: slug + "@example.com",
-        phone: "",
-        website: "",
         plan: "starter",
       },
       actor.id,
