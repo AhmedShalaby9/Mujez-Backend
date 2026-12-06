@@ -37,9 +37,11 @@ jobs:
         env:
           RELEASE_ID: ${{ github.sha }}-${{ github.run_id }}
           BACKEND_PATH: /opt/mujez-production/backend
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
           incoming="/tmp/mujez-backend-$RELEASE_ID"
+          printf 'GEMINI_API_KEY=%s\n' "$GEMINI_API_KEY" > "$RUNNER_TEMP/gemini.env"
           tar --exclude='./node_modules' --exclude='./.git' -czf "$RUNNER_TEMP/source.tar.gz" .
           ssh staging-actions "install -d -m 700 $incoming"
-          scp "$RUNNER_TEMP/source.tar.gz" deploy/production/deploy.sh "staging-actions:$incoming/"
+          scp "$RUNNER_TEMP/source.tar.gz" "$RUNNER_TEMP/gemini.env" deploy/production/deploy.sh "staging-actions:$incoming/"
           ssh staging-actions "chmod 700 $incoming/deploy.sh && bash $incoming/deploy.sh $BACKEND_PATH $RELEASE_ID"
