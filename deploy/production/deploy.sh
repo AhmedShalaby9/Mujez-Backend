@@ -12,6 +12,7 @@ candidate="$release/deploy/staging"
 exec 9>/var/lock/mujez-production-backend.lock
 flock -w 1200 9
 test -s "$active/.env" && test -s "$active/admin.env" && test -s "$active/api.env"
+test -s /opt/mujez-production/shared/welcome-mail.env
 test ! -e "$release"
 install -d -m 700 "$release"
 tar -xzf "$incoming/source.tar.gz" -C "$release"
@@ -37,7 +38,12 @@ dc() { docker compose --project-directory "$candidate" -f "$candidate/compose.ya
 old_dc() { docker compose --project-directory "$active" -f "$active/compose.yaml" "$@"; }
 dc config --quiet
 dc build api
-docker run --rm --env-file "$candidate/api.env" --env-file "$candidate/admin.env" "mujez-production-api:$release_id" \
+docker run --rm \
+  --env-file "$candidate/api.env" \
+  --env-file "$candidate/admin.env" \
+  --env-file /opt/mujez-production/shared/welcome-mail.env \
+  -v /opt/mujez-mail/secrets/smtp:/run/mujez-mail-smtp:ro \
+  "mujez-production-api:$release_id" \
   node --input-type=module -e "import {parseEnvironment} from './dist/config/env.js'; import {OwnerWelcomeService} from './dist/modules/identity/welcome/welcome.service.js'; new OwnerWelcomeService(parseEnvironment(process.env)).ready(); console.log('Application environment validated')"
 backup_dir="$(dirname "$backend_path")/backups"
 install -d -m 700 "$backup_dir"
