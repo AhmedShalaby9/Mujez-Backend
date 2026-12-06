@@ -8,9 +8,10 @@ import type { Principal } from "../../../common/auth/access.js";
 import { DatabaseService } from "../../../infrastructure/database/database.service.js";
 import { recordTenantEvent } from "../../../infrastructure/outbox/domain-events.js";
 import { SalesService } from "../leads/sales.service.js";
-import { companyFinanceEnabled } from "../brokerage-deals/brokerage-developer-claim.js";
-import { AccountingCore } from "../../finance/accounting/accounting.core.js";
-import { AccountingObligationsService } from "../../finance/accounting/accounting-obligations.service.js";
+import {
+  companyFinanceEnabled,
+  postCommissionObligation,
+} from "../brokerage-deals/brokerage-developer-claim.js";
 import type {
   DealCommissionInput,
   DealCommissionQuery,
@@ -21,72 +22,6 @@ const isAdmin = (p: Principal) => p.pool === "company_admin" && !p.workspace;
  * company owner, or a Sales Admin (no finance/HR access otherwise). */
 const canManage = (p: Principal) =>
   isAdmin(p) || p.role === "sales_admin" || !!p.roles?.includes("sales_admin");
-
-async function postCommissionObligation(
-  db: DatabaseService,
-  c: PoolClient,
-  p: Principal,
-  userId: string,
-  amountMinor: string,
-  financeEnabled: boolean,
-) {
-  try {
-    if (!financeEnabled) return null;
-    if (
-      !(
-        await c.query("SELECT 1 FROM tenant.fin_settings WHERE company_id=$1", [
-          p.companyId,
-        ])
-      ).rowCount
-    )
-      return null;
-    const user = (
-      await c.query(
-        "SELECT name FROM tenant.users WHERE company_id=$1 AND id=$2",
-        [p.companyId, userId],
-      )
-    ).rows[0];
-    if (!user) return null;
-    let party = (
-      await c.query(
-        "SELECT id FROM tenant.fin_parties WHERE company_id=$1 AND kind='employee' AND reference_id=$2",
-        [p.companyId, userId],
-      )
-    ).rows[0];
-    if (!party)
-      party = (
-        await c.query(
-          "INSERT INTO tenant.fin_parties(company_id,kind,name,reference_id) VALUES($1,'employee',$2,$3) RETURNING id",
-          [p.companyId, user.name, userId],
-        )
-      ).rows[0];
-    const today = (
-      await c.query(
-        `SELECT (now() AT TIME ZONE 'Africa/Cairo')::date::text AS today`,
-      )
-    ).rows[0].today;
-    const core = new AccountingCore(db);
-    const obligations = new AccountingObligationsService(core);
-    const row = await obligations.insert(
-      c,
-      p,
-      {
-        kind: "commission_payable",
-        partyId: party.id,
-        netMinor: amountMinor,
-        taxBps: 0,
-        date: today,
-        dueDate: today,
-        description: "Brokerage deal commission",
-      },
-      "approved",
-    );
-    await obligations.posting(c, p, row);
-    return row;
-  } catch {
-    return null;
-  }
-}
 
 @Injectable()
 export class DealCommissionsService {
@@ -106,7 +41,7 @@ export class DealCommissionsService {
     return this.db.tenant(p.companyId!, async (c) => ({
       deals: (
         await c.query(
-          `SELECT id,client_name AS "clientName",unit_value_minor::text AS "unitValueMinor" FROM tenant.brokerage_deals WHERE company_id=$1 AND status='contracted' ORDER BY created_at DESC LIMIT 200`,
+          `SELECT id,client_name AS "clientName",unit_value_minor::text AS "unitValueMinor" FROM tenant.brokerage_deals WHERE company_id=$1 AND status='contracted' AND approval_status='approved' ORDER BY created_at DESC LIMIT 200`,
           [p.companyId],
         )
       ).rows,
@@ -139,7 +74,7 @@ export class DealCommissionsService {
       const clause = where.join(" AND ");
       const rows = (
         await c.query(
-          `SELECT e.id,e.deal_id AS "dealId",e.user_id AS "userId",u.name AS "userName",e.amount_minor::text AS "amountMinor",e.note,e.created_at AS "createdAt",d.client_name AS "clientName",d.unit_value_minor::text AS "unitValueMinor",(e.obligation_id IS NOT NULL) AS posted FROM tenant.deal_commission_entries e JOIN tenant.users u ON u.company_id=e.company_id AND u.id=e.user_id JOIN tenant.brokerage_deals d ON d.company_id=e.company_id AND d.id=e.deal_id WHERE ${clause} ORDER BY e.created_at DESC,e.id LIMIT $${args.length + 1} OFFSET $${args.length + 2}`,
+          `SELECT e.id,e.deal_id AS "dealId",e.user_id AS "userId",u.name AS "userName",e.amount_minor::text AS "amountMinor",e.note,e.created_at AS "createdAt",d.client_name AS "clientName",d.unit_value_minor::text AS "unitValueMinor",(e.obligation_id IS NOT NULL) AS posted,e.finance_note AS "financeNote",e.reversed_at AS "reversedAt" FROM tenant.deal_commission_entries e JOIN tenant.users u ON u.company_id=e.company_id AND u.id=e.user_id JOIN tenant.brokerage_deals d ON d.company_id=e.company_id AND d.id=e.deal_id WHERE ${clause} ORDER BY e.created_at DESC,e.id LIMIT $${args.length + 1} OFFSET $${args.length + 2}`,
           [...args, q.limit, (q.page - 1) * q.limit],
         )
       ).rows;
@@ -167,11 +102,17 @@ export class DealCommissionsService {
     return this.db.tenant(p.companyId!, async (c) => {
       const deal = (
         await c.query(
-          "SELECT id FROM tenant.brokerage_deals WHERE company_id=$1 AND id=$2",
+          "SELECT id,status,approval_status FROM tenant.brokerage_deals WHERE company_id=$1 AND id=$2",
           [p.companyId, b.dealId],
         )
       ).rows[0];
       if (!deal) throw new BadRequestException("Choose a company deal");
+      // Commission is earned on a signed contract the company approved.
+      if (deal.status !== "contracted" || deal.approval_status !== "approved")
+        throw new BadRequestException({
+          code: "deal_not_contracted",
+          message: "Commission can only be recorded on an approved contract",
+        });
       const seen = new Set<string>();
       const ids: string[] = [];
       for (const e of b.entries) {
@@ -186,7 +127,7 @@ export class DealCommissionsService {
         ).rows[0];
         if (!user)
           throw new BadRequestException("Choose an active company user");
-        const obligation = await postCommissionObligation(
+        const posted = await postCommissionObligation(
           this.db,
           c,
           p,
@@ -196,15 +137,16 @@ export class DealCommissionsService {
         );
         const row = (
           await c.query(
-            "INSERT INTO tenant.deal_commission_entries(company_id,deal_id,user_id,amount_minor,note,obligation_id,created_by) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id",
+            "INSERT INTO tenant.deal_commission_entries(company_id,deal_id,user_id,amount_minor,note,obligation_id,created_by,finance_note) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id",
             [
               p.companyId,
               b.dealId,
               e.userId,
               e.amountMinor,
               e.note ?? "",
-              obligation?.id ?? null,
+              posted.obligationId ?? null,
               p.id,
+              posted.note ?? null,
             ],
           )
         ).rows[0];
