@@ -68,7 +68,17 @@ export class CompanyOverviewService {
         const alert = (id: string, count: number, route: string) => {
           if (count) result.alerts.push({ id, count, route });
         };
-        if (can("pipeline.read"))
+        const brokerage =
+          (p.company?.type ?? p.workspace?.company.type) === "brokerage";
+        // A brokerage's open pipeline is its EOIs and reservations.
+        if (can("pipeline.read") && brokerage)
+          result.metrics.pipeline = (
+            await c.query(
+              "SELECT coalesce(sum(d.unit_value_minor),0)::text AS \"saleValueMinor\",count(*)::int AS \"saleCount\",0 AS \"leaseCount\" FROM tenant.brokerage_deals d LEFT JOIN tenant.leads l ON l.company_id=d.company_id AND l.id=d.lead_id WHERE d.company_id=$1 AND d.status IN ('eoi','reservation') AND d.approval_status<>'rejected' AND ($3::uuid[] IS NULL OR d.agent_id=ANY($3::uuid[])) AND ($2::text IS NULL OR l.segment=$2)",
+              params,
+            )
+          ).rows[0];
+        else if (can("pipeline.read"))
           result.metrics.pipeline = (
             await c.query(
               "SELECT coalesce(sum(o.value_minor) FILTER(WHERE o.deal_type='sale'),0)::text AS \"saleValueMinor\",count(*) FILTER(WHERE o.deal_type='sale')::int AS \"saleCount\",count(*) FILTER(WHERE o.deal_type='lease')::int AS \"leaseCount\" FROM tenant.opportunities o JOIN tenant.leads l ON l.company_id=o.company_id AND l.id=o.lead_id WHERE o.company_id=$1 AND l.archived_at IS NULL AND l.stage NOT IN ('won','lost','unqualified') AND ($3::uuid[] IS NULL OR l.owner_user_id=ANY($3::uuid[])) AND ($2::text IS NULL OR l.segment=$2)",
@@ -161,7 +171,14 @@ export class CompanyOverviewService {
             "/company/contracts",
           );
         }
-        if (commissionsAvailable) {
+        if (brokerage && can("leads.read"))
+          result.metrics.paidCommissionMtd = (
+            await c.query(
+              "SELECT coalesce(sum(e.amount_minor),0)::text AS amount FROM tenant.deal_commission_entries e JOIN tenant.brokerage_deals d ON d.company_id=e.company_id AND d.id=e.deal_id LEFT JOIN tenant.leads l ON l.company_id=d.company_id AND l.id=d.lead_id WHERE e.company_id=$1 AND (e.created_at AT TIME ZONE 'Africa/Cairo')::date BETWEEN date_trunc('month',$3::date)::date AND $3::date AND ($4::uuid[] IS NULL OR e.user_id=ANY($4::uuid[])) AND ($2::text IS NULL OR l.segment=$2)",
+              dated,
+            )
+          ).rows[0].amount;
+        if (commissionsAvailable && !brokerage) {
           result.metrics.paidCommissionMtd = (
             await c.query(
               "SELECT coalesce(sum(m.gross_minor),0)::text AS amount FROM tenant.commissions m JOIN tenant.contracts ct ON ct.company_id=m.company_id AND ct.id=m.contract_id JOIN tenant.leads l ON l.company_id=ct.company_id AND l.id=ct.lead_id WHERE m.company_id=$1 AND m.status='paid' AND m.paid_date BETWEEN date_trunc('month',$3::date)::date AND $3::date AND ($4::uuid[] IS NULL OR ct.owner_id=ANY($4::uuid[])) AND ($2::text IS NULL OR l.segment=$2)",
@@ -232,6 +249,8 @@ export class CompanyOverviewService {
             p.companyId!,
             "quarter",
             segment,
+            false,
+            brokerage,
           );
           result.chart = report.volume;
           result.chartFrom = report.from;
