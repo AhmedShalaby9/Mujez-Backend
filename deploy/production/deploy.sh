@@ -25,9 +25,13 @@ p = Path(__import__('sys').argv[1])
 s = p.read_text()
 needle = "    environment:\n      TRUST_PROXY_CIDRS: ${TRUST_PROXY_CIDRS:-}\n"
 replacement = needle + "    volumes:\n      - /opt/mujez-mail/secrets/smtp:/run/mujez-mail-smtp:ro\n"
-if needle not in s:
+mount = "/opt/mujez-mail/secrets/smtp:/run/mujez-mail-smtp:ro"
+if mount in s:
+    pass
+elif needle not in s:
     raise SystemExit('production compose API block not found')
-p.write_text(s.replace(needle, replacement, 1))
+else:
+    p.write_text(s.replace(needle, replacement, 1))
 PY
 install -m 600 "$active/.env" "$candidate/.env"
 install -m 600 "$active/admin.env" "$candidate/admin.env"
