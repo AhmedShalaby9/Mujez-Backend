@@ -14,6 +14,7 @@ import { isDeepStrictEqual } from "node:util";
 import { SalesService, ownWhere } from "../leads/sales.service.js";
 import {
   bookDeveloperClaim,
+  reverseDealFinance,
   companyFinanceEnabled,
 } from "./brokerage-developer-claim.js";
 import { syncLeadWithDeals } from "./brokerage-lead-status.js";
@@ -173,6 +174,9 @@ function dto(r: any) {
     project: name(r.project_name),
     unitValueMinor: String(r.unit_value_minor),
     developerClaimObligationId: r.developer_claim_obligation_id,
+    /** Why finance did not book this deal (see FinanceNote), else null. */
+    financeNote: r.finance_note ?? null,
+    financeReversedAt: r.finance_reversed_at ?? null,
     details: r.details,
     version: r.version,
     approvedVersion: r.approved_version,
@@ -333,7 +337,7 @@ export class BrokerageDealsService {
     financeEnabled: boolean,
   ) {
     if (r.approval_status === "approved" && r.status === "contracted") {
-      await bookDeveloperClaim(
+      const result = await bookDeveloperClaim(
         this.db,
         c,
         p,
@@ -345,6 +349,11 @@ export class BrokerageDealsService {
         },
         financeEnabled,
       );
+      if (result.note !== undefined)
+        await c.query(
+          "UPDATE tenant.brokerage_deals SET finance_note=$3 WHERE company_id=$1 AND id=$2",
+          [p.companyId, r.id, result.note],
+        );
     }
   }
   async options(p: Principal) {
@@ -639,6 +648,27 @@ export class BrokerageDealsService {
         ],
       );
       if (b.documents?.length) await this.insertDocs(c, p, id, b.documents);
+      // Moving an approved contract out of "contracted" (usually
+      // cancelling it) undoes what finance booked for it.
+      if (
+        old.status === "contracted" &&
+        old.approval_status === "approved" &&
+        b.status !== "contracted"
+      ) {
+        const note = await reverseDealFinance(
+          this.db,
+          c,
+          p,
+          id,
+          b.status === "cancelled"
+            ? "Brokerage deal cancelled"
+            : "Brokerage deal no longer a contract",
+        );
+        await c.query(
+          "UPDATE tenant.brokerage_deals SET finance_note=$3 WHERE company_id=$1 AND id=$2",
+          [p.companyId, id, note],
+        );
+      }
       let r = await this.row(c, p, id);
       await this.event(c, p, r, "updated");
       // A deal moved to another lead changes both of them.

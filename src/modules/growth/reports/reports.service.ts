@@ -31,6 +31,18 @@ export function amountMajor(v: string) {
   const n = BigInt(v);
   return String(n / 100n) + "." + String(n % 100n).padStart(2, "0");
 }
+/** Whether a report may include commissions, and whether the company is a
+ * brokerage (deals and deal commissions instead of contracts). */
+export function reportAccess(p: Principal): [boolean, boolean] {
+  const brokerage =
+    (p.company?.type ?? p.workspace?.company.type) === "brokerage";
+  return [
+    brokerage
+      ? p.permissions.includes("leads.read")
+      : p.permissions.includes("commissions.read"),
+    brokerage,
+  ];
+}
 const SOURCES = [
   "manual",
   "referral",
@@ -52,6 +64,7 @@ export class CompanyReportsService {
     period: string,
     segment?: string,
     includeCommissions = true,
+    brokerage = false,
   ) {
     const clock = (
         await c.query(
@@ -62,8 +75,25 @@ export class CompanyReportsService {
       args = [companyId, from, clock.today, segment ?? null];
     const cohort =
         "l.company_id=$1 AND l.created_at>=($2::date::timestamp AT TIME ZONE 'Africa/Cairo') AND l.created_at<(($3::date+1)::timestamp AT TIME ZONE 'Africa/Cairo') AND ($4::text IS NULL OR l.segment=$4)",
-      sales =
-        "ct.company_id=$1 AND ct.status='signed' AND ct.type='sale' AND ct.signed_date BETWEEN $2::date AND $3::date AND ($4::text IS NULL OR l.segment=$4)";
+      // Signed sales: contract-based companies sign tenant.contracts; a
+      // brokerage's signed sales are its deals approved as contracts.
+      src = brokerage
+        ? {
+            from: "tenant.brokerage_deals ct LEFT JOIN tenant.leads l ON l.company_id=ct.company_id AND l.id=ct.lead_id",
+            where:
+              "ct.company_id=$1 AND ct.status='contracted' AND ct.approval_status='approved' AND (ct.contracted_at AT TIME ZONE 'Africa/Cairo')::date BETWEEN $2::date AND $3::date AND ($4::text IS NULL OR l.segment=$4)",
+            date: "(ct.contracted_at AT TIME ZONE 'Africa/Cairo')::date",
+            value: "ct.unit_value_minor",
+            owner: "ct.agent_id",
+          }
+        : {
+            from: "tenant.contracts ct JOIN tenant.leads l ON l.company_id=ct.company_id AND l.id=ct.lead_id",
+            where:
+              "ct.company_id=$1 AND ct.status='signed' AND ct.type='sale' AND ct.signed_date BETWEEN $2::date AND $3::date AND ($4::text IS NULL OR l.segment=$4)",
+            date: "ct.signed_date",
+            value: "ct.value_minor",
+            owner: "ct.owner_id",
+          };
     const stages = (
       await c.query(
         "SELECT l.stage,count(*)::int AS n FROM tenant.leads l WHERE " +
@@ -82,9 +112,8 @@ export class CompanyReportsService {
     ).rows;
     const volume = (
       await c.query(
-        "WITH months AS (SELECT generate_series(date_trunc('month',$2::date),date_trunc('month',$3::date),interval '1 month')::date AS d),sales AS (SELECT to_char(ct.signed_date,'YYYY-MM') AS month,count(*)::int AS deals,sum(ct.value_minor)::text AS value FROM tenant.contracts ct JOIN tenant.leads l ON l.company_id=ct.company_id AND l.id=ct.lead_id WHERE " +
-          sales +
-          " GROUP BY to_char(ct.signed_date,'YYYY-MM')) SELECT to_char(m.d,'YYYY-MM') AS month,coalesce(s.deals,0)::int AS deals,coalesce(s.value,'0') AS value_minor FROM months m LEFT JOIN sales s ON s.month=to_char(m.d,'YYYY-MM') ORDER BY m.d",
+        `WITH months AS (SELECT generate_series(date_trunc('month',$2::date),date_trunc('month',$3::date),interval '1 month')::date AS d),sales AS (SELECT to_char(${src.date},'YYYY-MM') AS month,count(*)::int AS deals,sum(${src.value})::text AS value FROM ${src.from} WHERE ${src.where} GROUP BY to_char(${src.date},'YYYY-MM')) SELECT` +
+          " to_char(m.d,'YYYY-MM') AS month,coalesce(s.deals,0)::int AS deals,coalesce(s.value,'0') AS value_minor FROM months m LEFT JOIN sales s ON s.month=to_char(m.d,'YYYY-MM') ORDER BY m.d",
         args,
       )
     ).rows;
@@ -92,9 +121,8 @@ export class CompanyReportsService {
       await c.query(
         "WITH cohort AS (SELECT l.owner_user_id,count(*)::int AS leads FROM tenant.leads l WHERE " +
           cohort +
-          " GROUP BY l.owner_user_id),sales AS (SELECT ct.owner_id,count(*)::int AS deals,sum(ct.value_minor) AS amount FROM tenant.contracts ct JOIN tenant.leads l ON l.company_id=ct.company_id AND l.id=ct.lead_id WHERE " +
-          sales +
-          " GROUP BY ct.owner_id) SELECT u.id,u.name,coalesce(co.leads,0)::int AS leads,coalesce(s.deals,0)::int AS deals,coalesce(s.amount,0)::text AS sale_value_minor FROM tenant.users u LEFT JOIN cohort co ON co.owner_user_id=u.id LEFT JOIN sales s ON s.owner_id=u.id WHERE u.company_id=$1 AND (u.status='active' OR co.leads>0 OR s.deals>0) ORDER BY coalesce(s.amount,0) DESC,coalesce(co.leads,0) DESC,u.name,u.id LIMIT 100",
+          ` GROUP BY l.owner_user_id),sales AS (SELECT ${src.owner} AS owner_id,count(*)::int AS deals,sum(${src.value}) AS amount FROM ${src.from} WHERE ${src.where} GROUP BY ${src.owner}) SELECT` +
+          " u.id,u.name,coalesce(co.leads,0)::int AS leads,coalesce(s.deals,0)::int AS deals,coalesce(s.amount,0)::text AS sale_value_minor FROM tenant.users u LEFT JOIN cohort co ON co.owner_user_id=u.id LEFT JOIN sales s ON s.owner_id=u.id WHERE u.company_id=$1 AND (u.status='active' OR co.leads>0 OR s.deals>0) ORDER BY coalesce(s.amount,0) DESC,coalesce(co.leads,0) DESC,u.name,u.id LIMIT 100",
         args,
       )
     ).rows;
@@ -102,26 +130,31 @@ export class CompanyReportsService {
       await c.query(
         "SELECT (SELECT count(*)::int FROM tenant.leads l WHERE " +
           cohort +
-          " AND l.owner_user_id IS NULL) AS leads,(SELECT count(*)::int FROM tenant.contracts ct JOIN tenant.leads l ON l.company_id=ct.company_id AND l.id=ct.lead_id WHERE " +
-          sales +
-          " AND ct.owner_id IS NULL) AS deals,(SELECT coalesce(sum(ct.value_minor),0)::text FROM tenant.contracts ct JOIN tenant.leads l ON l.company_id=ct.company_id AND l.id=ct.lead_id WHERE " +
-          sales +
-          " AND ct.owner_id IS NULL) AS sale_value_minor",
+          ` AND l.owner_user_id IS NULL) AS leads,(SELECT count(*)::int FROM ${src.from} WHERE ${src.where} AND ${src.owner} IS NULL) AS deals,(SELECT coalesce(sum(${src.value}),0)::text FROM ${src.from} WHERE ${src.where} AND ${src.owner} IS NULL) AS sale_value_minor`,
         args,
       )
     ).rows[0];
     if (unassigned.leads || unassigned.deals)
       owners.push({ id: null, name: null, ...unassigned });
     const commissionsAvailable =
-      includeCommissions && (await tenantFeature(c, companyId, "commissions"));
-    const paid = commissionsAvailable
-      ? (
-          await c.query(
-            "SELECT coalesce(sum(m.gross_minor),0)::text AS amount FROM tenant.commissions m JOIN tenant.contracts ct ON ct.company_id=m.company_id AND ct.id=m.contract_id JOIN tenant.leads l ON l.company_id=ct.company_id AND l.id=ct.lead_id WHERE m.company_id=$1 AND m.status='paid' AND m.paid_date BETWEEN $2::date AND $3::date AND ($4::text IS NULL OR l.segment=$4)",
-            args,
-          )
-        ).rows[0].amount
-      : null;
+      includeCommissions &&
+      (brokerage || (await tenantFeature(c, companyId, "commissions")));
+    // A brokerage's commissions are the Sales Admin's deal commission entries.
+    const paid = !commissionsAvailable
+      ? null
+      : brokerage
+        ? (
+            await c.query(
+              "SELECT coalesce(sum(e.amount_minor),0)::text AS amount FROM tenant.deal_commission_entries e JOIN tenant.brokerage_deals d ON d.company_id=e.company_id AND d.id=e.deal_id LEFT JOIN tenant.leads l ON l.company_id=d.company_id AND l.id=d.lead_id WHERE e.company_id=$1 AND (e.created_at AT TIME ZONE 'Africa/Cairo')::date BETWEEN $2::date AND $3::date AND ($4::text IS NULL OR l.segment=$4)",
+              args,
+            )
+          ).rows[0].amount
+        : (
+            await c.query(
+              "SELECT coalesce(sum(m.gross_minor),0)::text AS amount FROM tenant.commissions m JOIN tenant.contracts ct ON ct.company_id=m.company_id AND ct.id=m.contract_id JOIN tenant.leads l ON l.company_id=ct.company_id AND l.id=ct.lead_id WHERE m.company_id=$1 AND m.status='paid' AND m.paid_date BETWEEN $2::date AND $3::date AND ($4::text IS NULL OR l.segment=$4)",
+              args,
+            )
+          ).rows[0].amount;
     return {
       asOf: new Date(clock.at).toISOString(),
       today: clock.today,
@@ -173,13 +206,7 @@ export class CompanyReportsService {
     return this.db.tenant(
       p.companyId!,
       (c) =>
-        this.read(
-          c,
-          p.companyId!,
-          q.period,
-          q.segment,
-          p.permissions.includes("commissions.read"),
-        ),
+        this.read(c, p.companyId!, q.period, q.segment, ...reportAccess(p)),
       true,
     );
   }
@@ -196,7 +223,7 @@ export class CompanyReportsService {
           p.companyId!,
           b.period,
           b.segment,
-          p.permissions.includes("commissions.read"),
+          ...reportAccess(p),
         );
         const rows: unknown[][] = [
           ["Mujez company report", "Africa/Cairo", data.from, data.to],
