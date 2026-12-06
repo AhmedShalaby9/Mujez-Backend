@@ -14,7 +14,7 @@ async function employee(name, role) {
   ).body;
   await h.post(
     "team/activate",
-    { token: invite.token, password: "distribution-fixture-password" },
+    { token: invite.token, password: "distribution-fixture-password-A1" },
     200,
   );
   const account = (
@@ -25,10 +25,13 @@ async function employee(name, role) {
   ).rows[0];
   return profileOf(account);
 }
-const profileOf = (account) =>
-  new SessionService(h.database, {
+const profileOf = async (account) => {
+  const p = await new SessionService(h.database, {
     consume: async () => true,
   }).employeeProfile(account);
+  p.company = { type: "brokerage" };
+  return p;
+};
 const profile = async (email) =>
   profileOf(
     (
@@ -80,6 +83,8 @@ const expire = (source) =>
 before(async () => {
   h = await tenantHarness();
   [owner, other] = h.principals;
+  owner.company = { type: "brokerage" };
+  other.company = { type: "brokerage" };
   owner.permissions.push("team.read", "team.manage");
   leader = await employee("Leader", "expert");
   advisor = await employee("Advisor", "property_advisor");
@@ -110,7 +115,7 @@ test("uploads accept an assignee together with a long Arabic source, or stay una
     pool.map((r) => r.ownerId),
     [null, null, null],
   );
-  assert.equal(pool[0].canConvert, false);
+  assert.equal(pool[0].canMarkPotential, false);
   assert.equal((await list("&assignment=unassigned")).length, 3);
   // Waiting contacts are visible to managers only.
   h.state.principal = solo;
@@ -293,8 +298,8 @@ test("a manager's assignment has no end and lasts until revoked", async () => {
   assert.equal(row.ownerId, null);
   assert.equal((await history(row.id))[0].details.reason, "revoked");
   await h.post(
-    `cold-calls/${row.id}/convert`,
-    b({ version: row.version, segment: "res", want: "Villa" }),
+    `cold-calls/${row.id}/pipeline-status`,
+    b({ version: row.version, status: "potential" }),
     409,
   );
 });

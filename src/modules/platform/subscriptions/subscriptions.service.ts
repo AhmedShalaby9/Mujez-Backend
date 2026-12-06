@@ -91,17 +91,19 @@ export class SubscriptionsService {
       aiEnabled?: boolean;
       hrEnabled?: boolean;
       financeEnabled?: boolean;
+      attendanceEnabled?: boolean;
     },
     actor: string,
   ) {
     const after = (
       await c.query(
-        "UPDATE platform.companies SET ai_enabled=coalesce($2,ai_enabled),hr_enabled=coalesce($3,hr_enabled),finance_enabled=coalesce($4,finance_enabled),version=version+1,updated_at=now() WHERE id=$1 RETURNING *",
+        "UPDATE platform.companies SET ai_enabled=coalesce($2,ai_enabled),hr_enabled=coalesce($3,hr_enabled),finance_enabled=coalesce($4,finance_enabled),attendance_enabled=coalesce($5,attendance_enabled),version=version+1,updated_at=now() WHERE id=$1 RETURNING *",
         [
           company.id,
           input.aiEnabled ?? null,
           input.hrEnabled ?? null,
           input.financeEnabled ?? null,
+          input.attendanceEnabled ?? null,
         ],
       )
     ).rows[0];

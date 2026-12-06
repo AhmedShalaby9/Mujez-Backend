@@ -16,7 +16,7 @@ async function employee(name, role = "agent") {
   ).body;
   await h.post(
     "team/activate",
-    { token: inv.token, password: "cold-work-fixture-password" },
+    { token: inv.token, password: "cold-work-fixture-password-A1" },
     200,
   );
   const account = (
@@ -25,9 +25,11 @@ async function employee(name, role = "agent") {
       [inv.accountId],
     )
   ).rows[0];
-  return new SessionService(h.database, {
+  const profile = await new SessionService(h.database, {
     consume: async () => true,
   }).employeeProfile(account);
+  profile.company = { type: "brokerage" };
+  return profile;
 }
 async function contact(name, ownerId) {
   seq++;
@@ -70,6 +72,7 @@ const detail = async (r) =>
 before(async () => {
   h = await tenantHarness();
   [owner, other] = h.principals;
+  owner.company = { type: "brokerage" };
   owner.permissions.push("team.read", "team.manage");
   lead = await employee("ColdLead", "team_lead");
   member = await employee("ColdMember");
@@ -165,7 +168,7 @@ test("call outcomes, notes and rescheduling preserve immutable dated history, us
   );
   assert.equal((await detail(r)).total, 4);
 });
-test("callback queue shows due appointments and Cairo-day filters; closed outcomes remove follow-ups and require reopening before conversion", async () => {
+test("callback queue shows due appointments and Cairo-day filters; closed outcomes remove follow-ups and require reopening before pipeline placement", async () => {
   const r = await contact("Queue contact");
   await h.post(
     "cold-calls/" + r.id + "/calls",
@@ -209,8 +212,8 @@ test("callback queue shows due appointments and Cairo-day filters; closed outcom
     ),
   );
   await h.post(
-    "cold-calls/" + r.id + "/convert",
-    b({ version: 2, segment: "res", want: "Apartment" }),
+    "cold-calls/" + r.id + "/pipeline-status",
+    b({ version: 2, status: "potential" }),
     409,
   );
   await h.post(
@@ -223,8 +226,8 @@ test("callback queue shows due appointments and Cairo-day filters; closed outcom
     b({ version: 2, outcome: "interested", followUpAt: await future() }),
   );
   await h.post(
-    "cold-calls/" + r.id + "/convert",
-    b({ version: 3, segment: "res", want: "Apartment" }),
+    "cold-calls/" + r.id + "/pipeline-status",
+    b({ version: 3, status: "potential" }),
   );
   assert.equal((await detail(r)).item.followUpAt, null);
   await h.post(
@@ -275,8 +278,8 @@ test("team lead assigns called contacts in bulk to current sales members; callba
   assert.ok(options.owners.some((x) => x.id === member.id));
   assert.ok(!options.owners.some((x) => x.id === outside.id));
   await h.post(
-    "cold-calls/" + first.id + "/convert",
-    b({ version: 2, segment: "res", want: "Villa" }),
+    "cold-calls/" + first.id + "/pipeline-status",
+    b({ version: 2, status: "potential" }),
     403,
   );
   h.state.principal = member;
@@ -362,4 +365,73 @@ test("out-of-team, cross-company, stale and audit-failed assignments cannot leak
     b({ version: 0, notes: "Blocked" }),
     403,
   );
+});
+test("an answered call needs the agent's feedback, keeps it in history and keeps the contact open", async () => {
+  const r = await contact("Answered contact");
+  const missing = await h.post(
+    "cold-calls/" + r.id + "/calls",
+    b({ version: 0, outcome: "answered", notes: "   " }),
+    400,
+  );
+  assert.equal(missing.body.code, "call_feedback_required");
+  assert.equal(missing.body.field, "notes");
+  await h.post(
+    "cold-calls/" + r.id + "/calls",
+    b({
+      version: 0,
+      outcome: "answered",
+      notes: "Picked up, wants a 2BR in New Cairo next year.",
+    }),
+  );
+  const d = await detail(r);
+  assert.equal(d.item.outcome, "answered");
+  assert.equal(d.history[0].outcome, "answered");
+  assert.equal(
+    d.history[0].notes,
+    "Picked up, wants a 2BR in New Cairo next year.",
+  );
+  const open = (
+    await h.get(
+      "cold-calls?status=all&q=" + encodeURIComponent("Answered contact"),
+    )
+  ).body.items.find((x) => x.id === r.id);
+  assert.ok(open);
+  const due = await future();
+  await h.post(
+    "cold-calls/" + r.id + "/calls",
+    b({
+      version: 1,
+      outcome: "answered",
+      notes: "Call me Sunday.",
+      followUpAt: due,
+    }),
+  );
+  assert.equal((await detail(r)).item.outcome, "answered");
+});
+test("the cold calls list shows each contact's latest comment, skipping calls logged without one", async () => {
+  const r = await contact("Last comment contact");
+  const row = async () =>
+    (
+      await h.get(
+        "cold-calls?status=all&q=" + encodeURIComponent("Last comment contact"),
+      )
+    ).body.items.find((x) => x.id === r.id);
+  assert.equal((await row()).lastComment, null);
+  await h.post(
+    "cold-calls/" + r.id + "/calls",
+    b({ version: 0, outcome: "answered", notes: "Wants a villa in Zayed." }),
+  );
+  await h.post(
+    "cold-calls/" + r.id + "/calls",
+    b({ version: 1, outcome: "no_answer" }),
+  );
+  const x = await row();
+  assert.equal(x.lastComment, "Wants a villa in Zayed.");
+  assert.equal(x.lastCommentBy, "ColdLead");
+  assert.ok(x.lastCommentAt);
+  await h.post(
+    "cold-calls/" + r.id + "/notes",
+    b({ version: 2, notes: "Sent the brochure on WhatsApp." }),
+  );
+  assert.equal((await row()).lastComment, "Sent the brochure on WhatsApp.");
 });

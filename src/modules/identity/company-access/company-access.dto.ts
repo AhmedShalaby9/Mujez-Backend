@@ -1,3 +1,4 @@
+import { StrongPassword } from "../../../common/validation/strong-password.js";
 import {
   IsInt,
   Min,
@@ -24,5 +25,5 @@ export class OwnerRevoke {
 }
 export class OwnerActivate {
   @IsString() @Matches(/^[a-f0-9]{64}$/) declare token: string;
-  @IsString() @MinLength(12) @MaxLength(256) declare password: string;
+  @IsString() @StrongPassword() declare password: string;
 }

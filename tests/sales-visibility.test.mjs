@@ -42,7 +42,7 @@ async function add(key, role, placement) {
   ).body;
   await h.post(
     "team/activate",
-    { token: r.token, password: "sight-fixture-password" },
+    { token: r.token, password: "sight-fixture-password-A1" },
     200,
   );
   ids[key] = r.userId;

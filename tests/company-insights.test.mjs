@@ -342,13 +342,13 @@ test("audit reader sanitizes old stored secrets and runtime history remains appe
         p.companyId,
         p.id,
         b.id,
-        { password: "never-log-value" },
-        { nested: { token: "never-log-value" }, status: "safe" },
+        { password: "never-log-value-A1" },
+        { nested: { token: "never-log-value-A1" }, status: "safe" },
       ],
     )
   ).rows[0];
   const d = (await h.get("company-audit/" + log.id)).body;
-  assert.ok(!JSON.stringify(d).includes("never-log-value"));
+  assert.ok(!JSON.stringify(d).includes("never-log-value-A1"));
   assert.equal(d.after.status, "safe");
   await assert.rejects(
     () =>
@@ -478,7 +478,7 @@ test("audit category filters apply before pagination and CSV exports are private
   const body = req({ category: "leads" }),
     r = (await h.post("company-audit/export", body)).body;
   assert.ok(r.csv.startsWith("\uFEFF"));
-  assert.ok(!r.csv.includes("never-log-value"));
+  assert.ok(!r.csv.includes("never-log-value-A1"));
   assert.ok(r.csv.includes("'=HYPERLINK"));
   assert.equal((await h.post("company-audit/export", body)).body.csv, r.csv);
   assert.equal(

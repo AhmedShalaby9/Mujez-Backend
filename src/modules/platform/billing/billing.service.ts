@@ -320,10 +320,8 @@ export class BillingService {
             seedKey ?? null,
             {
               ...company.name,
-              email: company.company_email || company.admin_email || null,
+              email: company.admin_email || null,
               address: company.address ?? null,
-              taxNumber: company.tax_number ?? null,
-              crNumber: company.cr_number ?? null,
             },
             input.description.trim(),
             input.issueDate,

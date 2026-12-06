@@ -11,6 +11,7 @@ import {
 import { RequireAccess } from "../../../common/auth/access.js";
 import type { AuthRequest } from "../../../common/auth/access.guard.js";
 import { SalesService } from "../leads/sales.service.js";
+import { ColdCallsService } from "../cold-calls/cold-calls.service.js";
 import {
   SalesQuery,
   DealInput,
@@ -20,9 +21,57 @@ import {
 @RequireAccess(["company_admin", "company_user"], "pipeline.read")
 @Controller("api/v1/pipeline")
 export class PipelineController {
-  constructor(private readonly service: SalesService) {}
-  @Get() list(@Req() req: AuthRequest, @Query() q: SalesQuery) {
-    return this.service.pipeline(req.principal, q);
+  constructor(
+    private readonly service: SalesService,
+    private readonly coldCalls: ColdCallsService,
+  ) {}
+  /** Cold calls marked onto the board never create a tenant.leads row, so
+   * they're fetched separately and merged in here -- only on the first
+   * page, since (unlike leads) they aren't paginated on their own and the
+   * frontend accumulates pages as it loads more. */
+  @Get() async list(@Req() req: AuthRequest, @Query() q: SalesQuery) {
+    const result = await this.service.pipeline(req.principal, q);
+    if (q.page > 1) return result;
+    const coldCalls = await this.coldCalls.boardItems(req.principal);
+    return {
+      ...result,
+      items: [
+        ...coldCalls.map((r) => ({
+          id: "cc:" + r.id,
+          kind: "cold_call" as const,
+          coldCallId: r.id,
+          opportunityId: null,
+          leadId: null,
+          leadReference: null,
+          title: null,
+          contact: { en: r.name, ar: r.name },
+          reference: r.phone,
+          phone: r.phone,
+          valueMinor: null,
+          type: null,
+          owner: r.owner_user_id
+            ? { id: r.owner_user_id, name: r.owner_name }
+            : null,
+          stage: null,
+          brokerageStatus: r.pipeline_status,
+          segment: null,
+          stageChangedAt: r.updated_at
+            ? new Date(r.updated_at).toISOString()
+            : null,
+          version: r.version,
+          leadVersion: null,
+          sample: false,
+        })),
+        ...result.items,
+      ],
+      stats: result.stats.map((s) => ({
+        ...s,
+        count:
+          s.count +
+          coldCalls.filter((r) => r.pipeline_status === s.stage).length,
+      })),
+      total: result.total + coldCalls.length,
+    };
   }
   @Get("lead-options") options(
     @Req() req: AuthRequest,

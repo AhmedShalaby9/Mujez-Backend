@@ -1,3 +1,4 @@
+import { StrongPassword } from "../../common/validation/strong-password.js";
 import {
   Body,
   Controller,
@@ -30,7 +31,7 @@ import { WorkspaceService } from "../platform/workspace/workspace.service.js";
 import { ENV, type Environment } from "../../config/env.js";
 class ChangeOwnerPasswordDto {
   @IsString() @MinLength(1) @MaxLength(256) declare currentPassword: string;
-  @IsString() @MinLength(12) @MaxLength(256) declare newPassword: string;
+  @IsString() @StrongPassword() declare newPassword: string;
 }
 class LoginDto {
   @IsEmail() @MaxLength(254) declare email: string;

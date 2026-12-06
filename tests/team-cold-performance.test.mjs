@@ -12,7 +12,7 @@ async function staff(name, role = "agent") {
   ).body;
   await h.post(
     "team/activate",
-    { token: invite.token, password: "test-cold-performance-password" },
+    { token: invite.token, password: "test-cold-performance-password-A1" },
     200,
   );
   const account = (
@@ -77,9 +77,7 @@ before(async () => {
     "cold-calls/" + record.id + "/calls",
     b({ version: 3, outcome: "interested" }),
   );
-  const convert = b({ version: 4, segment: "res", want: "Apartment" });
-  await h.post("cold-calls/" + record.id + "/convert", convert);
-  await h.post("cold-calls/" + record.id + "/convert", convert);
+  await activity(record, member.id, "converted");
   h.state.principal = lead;
 });
 after(() => h?.close());
@@ -129,6 +127,7 @@ test("all six outcomes use immutable call history and Cairo midnight period boun
   const s = p.coldCalls.items.find((x) => x.id === member.id);
   assert.equal(s.calls, 6);
   assert.deepEqual(s.outcomes, {
+    answered: 0,
     no_answer: 1,
     busy: 1,
     wrong_number: 1,

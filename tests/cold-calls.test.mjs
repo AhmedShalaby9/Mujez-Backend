@@ -38,6 +38,8 @@ const upload = (
 before(async () => {
   h = await tenantHarness();
   [p, other] = h.principals;
+  p.company = { type: "brokerage" };
+  other.company = { type: "brokerage" };
 });
 after(() => h?.close());
 afterEach(() => {
@@ -154,8 +156,8 @@ test("preview has no CRM writes; importing is scoped, deduplicated and idempoten
   h.state.principal = other;
   assert.equal((await h.get("cold-calls")).body.total, 0);
   await h.post(
-    "cold-calls/" + rows[0].id + "/convert",
-    b({ version: 0, segment: "res", want: "Apartment" }),
+    "cold-calls/" + rows[0].id + "/pipeline-status",
+    b({ version: 0, status: "potential" }),
     404,
   );
   const isolated = await h.database.tenant(
@@ -166,36 +168,60 @@ test("preview has no CRM writes; importing is scoped, deduplicated and idempoten
   );
   assert.equal(isolated, 0);
 });
-test("conversion atomically creates exactly one assigned CRM lead and pipeline placeholder and preserves lineage", async () => {
-  const req = b({ version: 0, segment: "res", want: "Apartment" });
-  const result = (await h.post("cold-calls/" + rows[0].id + "/convert", req))
-    .body;
+test("pipeline-status places a cold call on the board as a brokerage stage, without ever creating a lead", async () => {
+  const req = b({ version: 0, status: "potential" });
+  const result = (
+    await h.post("cold-calls/" + rows[0].id + "/pipeline-status", req)
+  ).body;
+  assert.equal(result.pipelineStatus, "potential");
   assert.deepEqual(
-    (await h.post("cold-calls/" + rows[0].id + "/convert", req)).body,
+    (await h.post("cold-calls/" + rows[0].id + "/pipeline-status", req)).body,
     result,
   );
-  const lead = (await h.get("leads/" + result.leadId)).body;
-  assert.equal(lead.owner.id, p.id);
-  assert.equal(lead.source, "phone");
-  assert.equal((await h.get("pipeline")).body.total, 1);
+  assert.equal((await h.get("leads")).body.total, 0);
+  const board = (await h.get("pipeline")).body;
+  assert.equal(board.total, 1);
+  const card = board.items.find((x) => x.kind === "cold_call");
+  assert.ok(card);
+  assert.equal(card.coldCallId, rows[0].id);
+  assert.equal(card.leadId, null);
+  assert.equal(card.brokerageStatus, "potential");
+  assert.equal(card.owner.id, p.id);
+  assert.equal(board.stats.find((s) => s.stage === "potential").count, 1);
+  // Dragging the card to another column calls the same action again.
+  const moved = (
+    await h.post(
+      "cold-calls/" + rows[0].id + "/pipeline-status",
+      b({ ...req, requestId: randomUUID(), version: 1, status: "hot_case" }),
+    )
+  ).body;
+  assert.equal(moved.pipelineStatus, "hot_case");
   await h.post(
-    "cold-calls/" + rows[0].id + "/convert",
-    b({ ...req, requestId: randomUUID(), version: 1 }),
+    "cold-calls/" + rows[0].id + "/pipeline-status",
+    b({ ...req, requestId: randomUUID(), version: 2, status: "hot_case" }),
     409,
   );
-  const converted = (await h.get("cold-calls?status=converted")).body.items;
-  assert.equal(converted[0].leadId, result.leadId);
+  await h.post(
+    "cold-calls/" + rows[0].id + "/pipeline-status",
+    b({ ...req, requestId: randomUUID(), version: 1, status: "eoi" }),
+    409,
+  );
+  assert.equal((await h.get("leads")).body.total, 0);
 });
-test("audit failure rolls back imports and conversions; duplicate CRM contacts are skipped", async () => {
+test("audit failure rolls back imports and pipeline-status moves; duplicate CRM contacts are skipped", async () => {
   h.state.failAudit = true;
   await upload("import", "name,phone\nRollback,01212345679", b({}), 500);
   assert.equal((await h.get("cold-calls?status=all")).body.total, 2);
   await h.post(
-    "cold-calls/" + rows[1].id + "/convert",
-    b({ version: 0, segment: "res", want: "Villa" }),
+    "cold-calls/" + rows[1].id + "/pipeline-status",
+    b({ version: 0, status: "potential" }),
     500,
   );
-  assert.equal((await h.get("leads")).body.total, 1);
+  const afterRollback = (await h.get("cold-calls?status=all")).body.items.find(
+    (x) => x.id === rows[1].id,
+  );
+  assert.equal(afterRollback.pipelineStatus, null);
+  assert.equal((await h.get("leads")).body.total, 0);
   h.state.failAudit = false;
   const preview = (
     await upload("preview", "name,phone\nExisting," + rows[0].phone)
@@ -203,7 +229,7 @@ test("audit failure rolls back imports and conversions; duplicate CRM contacts a
   assert.equal(preview.valid, 0);
   assert.equal(preview.duplicates, 1);
 });
-test("own-scope users cannot read or convert another agent records or assign their import to someone else", async () => {
+test("own-scope users cannot read or move another agent's records on the pipeline, or assign their import to someone else", async () => {
   p.permissions.push("team.read", "team.manage");
   const invite = (
     await h.post("team/invite", {
@@ -214,7 +240,7 @@ test("own-scope users cannot read or convert another agent records or assign the
   ).body;
   await h.post(
     "team/activate",
-    { token: invite.token, password: "cold-sales-fixture-password" },
+    { token: invite.token, password: "cold-sales-fixture-password-A1" },
     200,
   );
   const account = (
@@ -228,12 +254,13 @@ test("own-scope users cannot read or convert another agent records or assign the
   const principal = await new SessionService(h.database, {
     consume: async () => true,
   }).employeeProfile(account);
+  principal.company = { type: "brokerage" };
   const id = principal.id;
   h.state.principal = principal;
   assert.equal((await h.get("cold-calls?status=all")).body.total, 0);
   await h.post(
-    "cold-calls/" + rows[1].id + "/convert",
-    b({ version: 0, segment: "res", want: "Villa" }),
+    "cold-calls/" + rows[1].id + "/pipeline-status",
+    b({ version: 0, status: "potential" }),
     404,
   );
   // A salesperson works their contacts but cannot upload lists.

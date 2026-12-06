@@ -34,8 +34,20 @@ export const assignmentInput = z
     (b) => b.target === "all" || !!b.targetId,
     "Choose an employee or department",
   );
+/** Device location sent with a punch; recorded only, never used to refuse one. */
+const location = z
+  .object({
+    lat: z.number().min(-90).max(90),
+    lng: z.number().min(-180).max(180),
+    accuracy: z.number().min(0).max(100000).transform(Math.round).optional(),
+  })
+  .strict();
 export const punchInput = z
-  .object({ ...req, action: z.enum(["in", "out"]) })
+  .object({
+    ...req,
+    action: z.enum(["in", "out"]),
+    location: location.optional(),
+  })
   .strict();
 const local = z
   .string()

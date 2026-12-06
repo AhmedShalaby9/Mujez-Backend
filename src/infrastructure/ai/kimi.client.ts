@@ -14,6 +14,29 @@ export type KimiMessage = {
   role: "system" | "user" | "assistant";
   content: string;
 };
+export interface KimiTool {
+  type: "function";
+  function: {
+    name: string;
+    description: string;
+    parameters: Record<string, unknown>;
+  };
+}
+export interface KimiToolCall {
+  id: string;
+  type: "function";
+  function: { name: string; arguments: string };
+}
+export interface KimiAssistantMessage {
+  role: "assistant";
+  content: string;
+  reasoning_content?: string;
+  tool_calls?: KimiToolCall[];
+}
+export type KimiChatMessage =
+  | { role: "system" | "user"; content: string }
+  | KimiAssistantMessage
+  | { role: "tool"; tool_call_id: string; content: string };
 export class KimiError extends Error {
   constructor(
     readonly kind:
@@ -60,6 +83,102 @@ export class KimiClient {
       transport,
     );
   }
+  /** One tool-calling turn (OpenAI-compatible). Returns the assistant message
+   * as sent, reasoning_content included: Kimi's thinking model needs it
+   * echoed back on the following turns of the same tool loop. */
+  async chat(input: {
+    messages: KimiChatMessage[];
+    tools: KimiTool[];
+    maxTokens?: number;
+  }): Promise<{ message: KimiAssistantMessage; finishReason: string }> {
+    const maxTokens = input.maxTokens ?? 4096;
+    if (
+      !input.messages.length ||
+      input.messages.length > 100 ||
+      !Number.isInteger(maxTokens) ||
+      maxTokens < 64 ||
+      maxTokens > 16000
+    )
+      throw new KimiError("configuration");
+    const data = await this.post({
+      messages: input.messages,
+      tools: input.tools,
+      max_tokens: maxTokens,
+    });
+    const choice = data?.choices?.[0];
+    const message = choice?.message;
+    const toolCalls = message?.tool_calls;
+    if (
+      !message ||
+      !["stop", "tool_calls"].includes(choice.finish_reason) ||
+      (message.content != null && typeof message.content !== "string") ||
+      (toolCalls != null &&
+        (!Array.isArray(toolCalls) ||
+          toolCalls.some(
+            (t: any) =>
+              typeof t?.id !== "string" ||
+              typeof t?.function?.name !== "string" ||
+              typeof t?.function?.arguments !== "string",
+          )))
+    )
+      throw new KimiError("invalid_response");
+    return {
+      finishReason: choice.finish_reason,
+      message: {
+        role: "assistant",
+        content: message.content ?? "",
+        ...(typeof message.reasoning_content === "string"
+          ? { reasoning_content: message.reasoning_content }
+          : {}),
+        ...(toolCalls?.length
+          ? {
+              tool_calls: toolCalls.map((t: any) => ({
+                id: t.id,
+                type: "function" as const,
+                function: {
+                  name: t.function.name,
+                  arguments: t.function.arguments,
+                },
+              })),
+            }
+          : {}),
+      },
+    };
+  }
+  private async post(body: Record<string, unknown>) {
+    const { apiKey, baseUrl, model, reasoningEffort, timeoutMs } = this.#config;
+    const signal = AbortSignal.timeout(timeoutMs);
+    let response: Response;
+    try {
+      response = await this.transport(baseUrl + "/chat/completions", {
+        method: "POST",
+        redirect: "error",
+        headers: {
+          Authorization: "Bearer " + apiKey,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          model,
+          stream: false,
+          reasoning_effort: reasoningEffort,
+          ...body,
+        }),
+        signal,
+      });
+    } catch {
+      throw new KimiError(signal.aborted ? "timeout" : "network");
+    }
+    // Never surface upstream error bodies, which may echo keys, prompts or customer data.
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new KimiError("upstream", response.status);
+    }
+    try {
+      return await response.json();
+    } catch {
+      throw new KimiError(signal.aborted ? "timeout" : "invalid_response");
+    }
+  }
   async complete(messages: KimiMessage[], maxTokens = 4096) {
     if (
       !messages.length ||
@@ -75,40 +194,8 @@ export class KimiClient {
       maxTokens > 16000
     )
       throw new KimiError("configuration");
-    const { apiKey, baseUrl, model, reasoningEffort, timeoutMs } = this.#config;
-    const signal = AbortSignal.timeout(timeoutMs);
-    let response: Response;
-    try {
-      response = await this.transport(baseUrl + "/chat/completions", {
-        method: "POST",
-        redirect: "error",
-        headers: {
-          Authorization: "Bearer " + apiKey,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          model,
-          messages,
-          stream: false,
-          max_tokens: maxTokens,
-          reasoning_effort: reasoningEffort,
-        }),
-        signal,
-      });
-    } catch {
-      throw new KimiError(signal.aborted ? "timeout" : "network");
-    }
-    // Never surface upstream error bodies, which may echo keys, prompts or customer data.
-    if (!response.ok) {
-      await response.body?.cancel();
-      throw new KimiError("upstream", response.status);
-    }
-    let data: any;
-    try {
-      data = await response.json();
-    } catch {
-      throw new KimiError(signal.aborted ? "timeout" : "invalid_response");
-    }
+    const { model } = this.#config;
+    const data = await this.post({ messages, max_tokens: maxTokens });
     const choice = data?.choices?.[0];
     if (
       choice?.finish_reason !== "stop" ||

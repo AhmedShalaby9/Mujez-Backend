@@ -1,3 +1,4 @@
+import { StrongPassword } from "../../../common/validation/strong-password.js";
 import { ApiProperty } from "@nestjs/swagger";
 import { Transform } from "class-transformer";
 import {
@@ -73,5 +74,5 @@ export class PermissionChange extends AdminVersion {
 }
 export class ActivateAdmin {
   @ApiProperty() @IsString() @Length(64, 64) declare token: string;
-  @ApiProperty() @IsString() @Length(12, 256) declare password: string;
+  @ApiProperty() @IsString() @StrongPassword() declare password: string;
 }

@@ -170,6 +170,11 @@ export class TeamController {
   ) {
     return this.service.resend(req.principal, id);
   }
+  @Post(":id/password-reset")
+  @RequireAccess(["company_admin", "company_user"])
+  passwordReset(@Param("id") id: string, @Req() req: AuthRequest) {
+    return this.service.passwordResetLink(req.principal, id);
+  }
   @Post(":id/revoke") @RequireAccess(["company_admin", "company_user"]) revoke(
     @Param("id") id: string,
     @Req() req: AuthRequest,
@@ -198,5 +203,12 @@ export class TeamActivationController {
   @Throttle({ default: { limit: 20, ttl: 60000 } })
   activate(@Body() input: TeamActivate) {
     return this.service.activate(input);
+  }
+  @Post("reset-password")
+  @Public()
+  @HttpCode(200)
+  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  resetPassword(@Body() input: TeamActivate) {
+    return this.service.resetPassword(input);
   }
 }

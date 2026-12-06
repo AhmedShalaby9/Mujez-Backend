@@ -17,7 +17,7 @@ async function employee(name, role = "agent") {
   ).body;
   await h.post(
     "team/activate",
-    { token: i.token, password: "office-fixture-password" },
+    { token: i.token, password: "office-fixture-password-A1" },
     200,
   );
   const account = (
@@ -29,6 +29,22 @@ async function employee(name, role = "agent") {
   return new SessionService(h.database, {
     consume: async () => true,
   }).employeeProfile(account);
+}
+/** Offices have had only admins and agents since migration 096, which turned
+ * office team leads into agents. The office still honours older team data, so
+ * fixtures create it the way it was created before. */
+async function legacy(fn) {
+  const type = (t) =>
+    h.db.query("UPDATE platform.companies SET company_type=$2 WHERE id=$1", [
+      owner.companyId,
+      t,
+    ]);
+  await type("brokerage");
+  try {
+    return await fn();
+  } finally {
+    await type("real_estate_office");
+  }
 }
 const property = (more = {}) => ({
   title: "Apartment " + ++seq,
@@ -104,14 +120,15 @@ before(async () => {
   owner.permissions.push("team.read", "team.manage");
   a = await employee("OfficeAlice");
   b = await employee("OfficeBob");
-  tl = await employee("OfficeLead", "team_lead");
-  team = (
-    await h.post("team/groups", {
+  [tl, team] = await legacy(async () => {
+    const lead = await employee("OfficeLead", "team_lead");
+    const group = await h.post("team/groups", {
       name: "Office Team",
-      leadUserId: tl.id,
+      leadUserId: lead.id,
       memberUserIds: [a.id],
-    })
-  ).body;
+    });
+    return [lead, group.body];
+  });
   h.state.principal = a;
 });
 after(() => h?.close());
@@ -147,6 +164,9 @@ test("company isolation, actual team membership, saved views and all client/prop
       floor: 3,
       finish: "ready",
       verifiedOn: "2026-01-01",
+      groupName: "Group A",
+      buildingNumber: "7",
+      unitNumber: "12",
     }),
     c = await createClient({ name: "Filter Client" });
   assert(
@@ -160,6 +180,41 @@ test("company isolation, actual team membership, saved views and all client/prop
     (await h.get("office/properties?q=Filter&maxPrice=999998&purpose=rent"))
       .body.total,
     0,
+  );
+  // A client can check whether an exact apartment exists: group/building are
+  // fuzzy, but the unit number is an exact match so an unrelated unit never
+  // shows up as a false positive.
+  assert(
+    (
+      await h.get(
+        "office/properties?groupName=Group&buildingNumber=7&unitNumber=12",
+      )
+    ).body.items.some((x) => x.id === p.id),
+  );
+  assert.equal(
+    (await h.get("office/properties?buildingNumber=7&unitNumber=99")).body
+      .total,
+    0,
+  );
+  // A substring of the real unit number must not match -- this filter is
+  // exact, unlike groupName/buildingNumber's fuzzy search.
+  assert.equal((await h.get("office/properties?unitNumber=1")).body.total, 0);
+  const ready = await createProperty({
+    title: "Ready now",
+    deliveryYear: undefined,
+    immediateDelivery: true,
+  });
+  assert.equal(ready.data.immediateDelivery, true);
+  assert.equal(ready.data.deliveryYear, null);
+  assert(
+    (await h.get("office/properties?immediateDelivery=true")).body.items.some(
+      (x) => x.id === ready.id,
+    ),
+  );
+  assert(
+    !(await h.get("office/properties?immediateDelivery=false")).body.items.some(
+      (x) => x.id === ready.id,
+    ),
   );
   assert(
     (
@@ -186,12 +241,14 @@ test("company isolation, actual team membership, saved views and all client/prop
     0,
   );
   h.state.principal = owner;
-  await h.post("team/groups/" + team.id, {
-    version: team.version,
-    name: "Office Team",
-    leadUserId: tl.id,
-    memberUserIds: [],
-  });
+  await legacy(() =>
+    h.post("team/groups/" + team.id, {
+      version: team.version,
+      name: "Office Team",
+      leadUserId: tl.id,
+      memberUserIds: [],
+    }),
+  );
   h.state.principal = tl;
   await h.get("office/clients/" + c.id, 404);
 });
@@ -596,9 +653,10 @@ test("cities are selected from the managed directory, deleted cities cannot be n
     req({ ...saved.data, title: saved.title, cityId: cairo.id }, saved.version),
   );
 });
-test("office invitations and role edits accept only sales and team leads without changing brokerage roles", async () => {
+test("offices have only sales agents: other roles, team leads and teams are refused", async () => {
   h.state.principal = owner;
   for (const role of [
+    "team_lead",
     "hr_manager",
     "employee",
     "accountant",
@@ -624,6 +682,17 @@ test("office invitations and role edits accept only sales and team leads without
     { roles: ["agent", "hr_manager"], version: 0 },
     400,
   );
+  await h.post(
+    "team/" + account.id + "/roles",
+    { roles: ["agent", "team_lead"], version: 0 },
+    400,
+  );
+  await h.post("team/" + account.id + "/role", { role: "team_lead" }, 400);
+  await h.post(
+    "team/groups",
+    { name: "New office team", leadUserId: a.id, memberUserIds: [] },
+    400,
+  );
 });
 
 test("office tasks and calendar link real office clients, preserve personal and current-team access, and keep contacts private", async () => {
@@ -635,12 +704,14 @@ test("office tasks and calendar link real office clients, preserve personal and 
     )
   ).rows[0];
   team = (
-    await h.post("team/groups/" + team.id, {
-      name: "Office Team",
-      leadUserId: tl.id,
-      memberUserIds: [a.id],
-      version: currentTeam.version,
-    })
+    await legacy(() =>
+      h.post("team/groups/" + team.id, {
+        name: "Office Team",
+        leadUserId: tl.id,
+        memberUserIds: [a.id],
+        version: currentTeam.version,
+      }),
+    )
   ).body;
   h.state.principal = a;
   const client = await createClient({
@@ -893,12 +964,14 @@ test("office My team returns current scoped clients, tasks and exact office perf
     (t) => t.id === team.id,
   );
   team = (
-    await h.post("team/groups/" + team.id, {
-      name: current.name,
-      leadUserId: tl.id,
-      memberUserIds: [a.id],
-      version: current.version,
-    })
+    await legacy(() =>
+      h.post("team/groups/" + team.id, {
+        name: current.name,
+        leadUserId: tl.id,
+        memberUserIds: [a.id],
+        version: current.version,
+      }),
+    )
   ).body;
   h.state.principal = a;
   const client = await createClient({ name: "My team office client" });
@@ -1016,12 +1089,14 @@ test("office My team returns current scoped clients, tasks and exact office perf
   const latest = (await h.get("team/groups")).body.items.find(
     (t) => t.id === team.id,
   );
-  await h.post("team/groups/" + team.id, {
-    name: latest.name,
-    leadUserId: tl.id,
-    memberUserIds: [],
-    version: latest.version,
-  });
+  await legacy(() =>
+    h.post("team/groups/" + team.id, {
+      name: latest.name,
+      leadUserId: tl.id,
+      memberUserIds: [],
+      version: latest.version,
+    }),
+  );
   h.state.principal = tl;
   assert.equal(
     (await h.get("office/my-team/clients?q=My%20team%20office")).body.total,

@@ -100,6 +100,8 @@ export const propertySchema = z
     unitNumber: text.default(""),
     additions: z.string().trim().max(2000).default(""),
     deliveryYear: z.number().int().min(1900).max(2100).nullable().default(null),
+    /** "استلام فوري" -- ready now, instead of a delivery year. */
+    immediateDelivery: z.boolean().default(false),
     bedrooms: z.number().int().min(0).max(50).nullable().default(null),
     bathrooms: z.number().int().min(0).max(50).nullable().default(null),
     area: z.number().positive().max(1000000),
@@ -144,6 +146,10 @@ export const propertySchema = z
             v.furnishing === "furnished") &&
           v.downPaymentMinor === null),
     "Listing type, payment and furnishing must match",
+  )
+  .refine(
+    (v) => !v.immediateDelivery || v.deliveryYear === null,
+    "Immediate delivery cannot also have a delivery year",
   );
 export const querySchema = z
   .object({
@@ -171,7 +177,10 @@ export const querySchema = z
     type: text.optional(),
     areaName: text.optional(),
     groupName: text.optional(),
+    buildingNumber: text.optional(),
+    unitNumber: text.optional(),
     deliveryYear: z.coerce.number().int().min(1900).max(2100).optional(),
+    immediateDelivery: z.enum(["true", "false"]).optional(),
     city: text.optional(),
     source: text.optional(),
     finish: text.optional(),

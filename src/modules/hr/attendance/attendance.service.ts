@@ -43,6 +43,14 @@ const totals = () => ({
   leaveDays: 0,
 });
 const iso = (x: any) => (x ? new Date(x).toISOString() : null);
+const place = (lat: any, lng: any, accuracy: any) =>
+  lat == null || lng == null
+    ? null
+    : {
+        lat: Number(lat),
+        lng: Number(lng),
+        accuracy: accuracy == null ? null : Number(accuracy),
+      };
 const recordDto = (r: any) =>
   r
     ? {
@@ -51,9 +59,29 @@ const recordDto = (r: any) =>
         workDate: r.work_date?.toString().slice(0, 10),
         checkIn: iso(r.check_in),
         checkOut: iso(r.check_out),
+        checkInLocation: place(
+          r.check_in_lat,
+          r.check_in_lng,
+          r.check_in_accuracy,
+        ),
+        checkOutLocation: place(
+          r.check_out_lat,
+          r.check_out_lng,
+          r.check_out_accuracy,
+        ),
         version: r.version,
       }
     : null;
+/** The schedule an Attendance-module company starts with; the admin can edit it. */
+/** How early before the shift starts an employee may check in. */
+const EARLY_CHECK_IN_MS = 30 * 60000;
+const DEFAULT_SCHEDULE = {
+  name: "Default",
+  workdays: [6, 0, 1, 2, 3, 4],
+  startMinute: 9 * 60,
+  endMinute: 17 * 60,
+  graceMinutes: 15,
+};
 const scheduleDto = (r: any) => ({
   id: r.id,
   name: r.name,
@@ -66,6 +94,11 @@ const scheduleDto = (r: any) => ({
 });
 @Injectable()
 export class AttendanceService {
+  /** Modules on for the request's company, set by access(). */
+  private readonly modules = new WeakMap<
+    Principal,
+    { hr: boolean; attendance: boolean }
+  >();
   constructor(
     private readonly db: DatabaseService,
     private readonly hr: HrService,
@@ -90,14 +123,74 @@ export class AttendanceService {
     );
   }
   private async access(p: Principal) {
-    await this.leave.access(p);
+    this.modules.set(p, await this.leave.access(p, "attendance"));
+  }
+  /** With the Attendance module every active company user records their own attendance. */
+  private everyone(p: Principal) {
+    return (
+      !!this.modules.get(p)?.attendance &&
+      (this.leave.owner(p) || p.pool === "company_user")
+    );
   }
   private async ctx(c: PoolClient, p: Principal) {
+    const base = await this.leave.ctx(c, p);
     return {
-      ...(await this.leave.ctx(c, p)),
+      ...base,
+      hasSelfRole: base.hasSelfRole || this.everyone(p),
       canCompany: this.canRead(p),
       canManage: this.canManage(p),
     };
+  }
+  /**
+   * Attendance-module companies need no HR setup: a user without a schedule
+   * gets the company's first active schedule (created as the default when
+   * there is none) from today.
+   */
+  private async ensureSchedule(
+    c: PoolClient,
+    p: Principal,
+    employeeId: string,
+  ) {
+    if (!this.modules.get(p)?.attendance) return;
+    const today = await this.today(c);
+    if (
+      (
+        await c.query(
+          "SELECT 1 FROM tenant.attendance_assignments WHERE company_id=$1 AND employee_id=$2 AND effective_from<=$3::date LIMIT 1",
+          [p.companyId, employeeId, today],
+        )
+      ).rowCount
+    )
+      return;
+    let s = (
+      await c.query(
+        "SELECT * FROM tenant.attendance_schedules WHERE company_id=$1 AND NOT archived ORDER BY created_at,id LIMIT 1",
+        [p.companyId],
+      )
+    ).rows[0];
+    if (!s) {
+      s = (
+        await c.query(
+          "INSERT INTO tenant.attendance_schedules(company_id,name,workdays,start_minute,end_minute,grace_minutes) VALUES($1,$2,$3,$4,$5,$6) RETURNING *",
+          [
+            p.companyId,
+            DEFAULT_SCHEDULE.name,
+            DEFAULT_SCHEDULE.workdays,
+            DEFAULT_SCHEDULE.startMinute,
+            DEFAULT_SCHEDULE.endMinute,
+            DEFAULT_SCHEDULE.graceMinutes,
+          ],
+        )
+      ).rows[0];
+      await this.event(c, p, s.id, "schedule.default_created");
+    }
+    const a = (
+      await c.query(
+        "INSERT INTO tenant.attendance_assignments(company_id,employee_id,schedule_id,effective_from,policy,assigned_by) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT (company_id,employee_id,effective_from) DO NOTHING RETURNING id",
+        [p.companyId, employeeId, s.id, today, scheduleDto(s), p.id],
+      )
+    ).rows[0];
+    if (a) await this.event(c, p, a.id, "schedule.default_assigned");
   }
   private self(ctx: any) {
     if (!ctx.self || ctx.self.status === "offboarded" || !ctx.hasSelfRole)
@@ -139,7 +232,7 @@ export class AttendanceService {
   ) {
     await this.access(p);
     try {
-      return await this.leave.write(p, "attendance." + op, b, fn);
+      return await this.leave.write(p, "attendance." + op, b, fn, "attendance");
     } catch (e: any) {
       if (e.code === "23514")
         throw new BadRequestException("Check the attendance times");
@@ -154,6 +247,8 @@ export class AttendanceService {
       const ctx = await this.ctx(c, p);
       if (!ctx.canCompany && !ctx.isManager && !ctx.hasSelfRole)
         throw new ForbiddenException();
+      if (ctx.self && ctx.self.status !== "offboarded" && ctx.hasSelfRole)
+        await this.ensureSchedule(c, p, ctx.self.id);
       const today = await this.today(c);
       const open = ctx.self
         ? (
@@ -207,6 +302,7 @@ export class AttendanceService {
         canCompany: ctx.canCompany,
         canManage: ctx.canManage,
         hasSelfRole: ctx.hasSelfRole,
+        attendanceModule: !!this.modules.get(p)?.attendance,
         today,
         serverNow: this.clock.now().toISOString(),
         openRecord: recordDto(open),
@@ -454,7 +550,8 @@ export class AttendanceService {
     const b = this.hr.parse(punchInput, input);
     return this.write(p, "punch", b, async (c) => {
       const self = this.self(await this.ctx(c, p)),
-        now = this.clock.now();
+        now = this.clock.now(),
+        loc = b.location;
       const open = (
         await c.query(
           "SELECT *,work_date::text AS work_date FROM tenant.attendance_records WHERE company_id=$1 AND employee_id=$2 AND check_out IS NULL FOR UPDATE",
@@ -472,8 +569,15 @@ export class AttendanceService {
           );
         const r = (
           await c.query(
-            "UPDATE tenant.attendance_records SET check_out=$3,version=version+1,updated_at=now() WHERE company_id=$1 AND id=$2 RETURNING *,work_date::text AS work_date",
-            [p.companyId, open.id, now],
+            "UPDATE tenant.attendance_records SET check_out=$3,check_out_lat=$4,check_out_lng=$5,check_out_accuracy=$6,version=version+1,updated_at=now() WHERE company_id=$1 AND id=$2 RETURNING *,work_date::text AS work_date",
+            [
+              p.companyId,
+              open.id,
+              now,
+              loc?.lat ?? null,
+              loc?.lng ?? null,
+              loc?.accuracy ?? null,
+            ],
           )
         ).rows[0];
         await this.punchEvent(c, p, r, "check_out", open);
@@ -483,6 +587,7 @@ export class AttendanceService {
         throw new ConflictException(
           "An attendance record is already open. Check out or request a correction.",
         );
+      await this.ensureSchedule(c, p, self.id);
       const today = await this.today(c),
         previous = new Date(Date.parse(today + "T00:00:00Z") - 86400000)
           .toISOString()
@@ -500,14 +605,24 @@ export class AttendanceService {
         date = previous;
       }
       if (!shift)
-        throw new BadRequestException("Ask HR to assign a work schedule first");
-      if (
-        now.getTime() < shift.start.getTime() - 4 * 3600000 ||
-        now.getTime() > shift.end.getTime() + 4 * 3600000
-      )
         throw new BadRequestException(
-          "Outside the check-in window. Request a correction.",
+          "Ask your admin to assign a work schedule first",
         );
+      // Check-in opens 30 minutes before the shift and stays open after it
+      // (arriving after start + grace is reported as late).
+      const opensAt = shift.start.getTime() - EARLY_CHECK_IN_MS;
+      if (now.getTime() < opensAt) {
+        const time = new Intl.DateTimeFormat("en-GB", {
+          timeZone: "Africa/Cairo",
+          hour: "2-digit",
+          minute: "2-digit",
+        }).format(new Date(opensAt));
+        throw new BadRequestException({
+          code: "check_in_not_open",
+          message: `Check-in opens at ${time} (Cairo time), 30 minutes before your shift.`,
+          opensAt: new Date(opensAt).toISOString(),
+        });
+      }
       if (
         (
           await c.query(
@@ -532,8 +647,17 @@ export class AttendanceService {
         throw new BadRequestException("Outside employment dates");
       const r = (
         await c.query(
-          "INSERT INTO tenant.attendance_records(company_id,employee_id,work_date,assignment_id,check_in) VALUES($1,$2,$3,$4,$5) RETURNING *,work_date::text AS work_date",
-          [p.companyId, self.id, date, shift.id, now],
+          "INSERT INTO tenant.attendance_records(company_id,employee_id,work_date,assignment_id,check_in,check_in_lat,check_in_lng,check_in_accuracy) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *,work_date::text AS work_date",
+          [
+            p.companyId,
+            self.id,
+            date,
+            shift.id,
+            now,
+            loc?.lat ?? null,
+            loc?.lng ?? null,
+            loc?.accuracy ?? null,
+          ],
         )
       ).rows[0];
       await this.punchEvent(c, p, r, "check_in", null);
@@ -600,7 +724,7 @@ export class AttendanceService {
         const raw = (
           await c.query(
             `WITH days AS(SELECT generate_series($3::date,$4::date,interval '1 day')::date AS day),rows AS(
-    SELECT e.id AS employee_id,d.day,coalesce(used.policy,a.policy) AS policy,r.id,r.check_in,r.check_out,r.version,coalesce(r.assignment_id,a.id) AS assignment_id
+    SELECT e.id AS employee_id,d.day,coalesce(used.policy,a.policy) AS policy,r.id,r.check_in,r.check_out,r.version,r.check_in_lat,r.check_in_lng,r.check_in_accuracy,r.check_out_lat,r.check_out_lng,r.check_out_accuracy,coalesce(r.assignment_id,a.id) AS assignment_id
     FROM tenant.hr_employees e CROSS JOIN days d
     LEFT JOIN LATERAL(SELECT id,policy FROM tenant.attendance_assignments WHERE company_id=e.company_id AND employee_id=e.id AND effective_from<=d.day ORDER BY effective_from DESC LIMIT 1)a ON true
     LEFT JOIN tenant.attendance_records r ON r.company_id=e.company_id AND r.employee_id=e.id AND r.work_date=d.day
@@ -681,6 +805,16 @@ export class AttendanceService {
             shiftEnd: iso(r.shift_end),
             checkIn: iso(r.check_in),
             checkOut: iso(r.check_out),
+            checkInLocation: place(
+              r.check_in_lat,
+              r.check_in_lng,
+              r.check_in_accuracy,
+            ),
+            checkOutLocation: place(
+              r.check_out_lat,
+              r.check_out_lng,
+              r.check_out_accuracy,
+            ),
             version: r.version ?? 0,
             ...status,
           });
@@ -794,8 +928,8 @@ export class AttendanceService {
       if (
         start > now ||
         (end && end > now) ||
-        start.getTime() < shift.start.getTime() - 4 * 3600000 ||
-        start.getTime() > shift.end.getTime() + 4 * 3600000 ||
+        start.getTime() < shift.start.getTime() - EARLY_CHECK_IN_MS ||
+        start.getTime() > shift.end.getTime() + 24 * 3600000 ||
         (end &&
           (end <= start || end.getTime() - start.getTime() > 36 * 3600000))
       )

@@ -89,7 +89,7 @@ test("existing staff sessions refresh the module flag; self statements and backg
   ).body;
   await h.post(
     "team/activate",
-    { token: invite.token, password: "optional-finance-test-password" },
+    { token: invite.token, password: "optional-finance-test-password-A1" },
     200,
   );
   const sessions = new SessionService(h.database, {
@@ -97,7 +97,7 @@ test("existing staff sessions refresh the module flag; self statements and backg
   });
   const login = await sessions.loginEmployee(
     "optional-finance@example.test",
-    "optional-finance-test-password",
+    "optional-finance-test-password-A1",
     false,
     "127.0.0.1",
   );

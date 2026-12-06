@@ -20,7 +20,7 @@ import type {
   ColdQuery,
   ColdImport,
   ColdPreview,
-  ColdConvert,
+  ColdPipelineStatus,
   ColdCallLog,
   ColdNote,
   ColdFollowUp,
@@ -35,6 +35,8 @@ import {
 import { releaseExpiredColdCalls } from "./cold-call-expiry.js";
 const DISTRIBUTABLE =
   "cc.owner_user_id IS NULL AND cc.lead_id IS NULL AND coalesce(cc.outcome,'') NOT IN ('not_interested','wrong_number')";
+const brokerageWorkspace = (p: Principal) =>
+  (p.company?.type ?? p.workspace?.company.type) === "brokerage";
 @Injectable()
 export class ColdCallsService {
   constructor(
@@ -246,6 +248,7 @@ export class ColdCallsService {
           ownerId: r.owner_user_id,
           assignmentExpiresAt: r.assignment_expires_at,
           leadId: r.lead_id,
+          pipelineStatus: r.pipeline_status,
           version: r.version,
           outcome: r.outcome,
           followUpAt: r.follow_up_at,
@@ -260,9 +263,11 @@ export class ColdCallsService {
   check(r: any, version: number, allowConverted = false) {
     if (r.version !== version)
       throw new ConflictException("Record changed; refresh first");
-    if (r.lead_id && !allowConverted)
+    if ((r.lead_id || r.pipeline_status) && !allowConverted)
       throw new ConflictException(
-        "This contact was converted. Continue its sales activity in Leads.",
+        r.lead_id
+          ? "This contact was converted. Continue its sales activity in Leads."
+          : "This contact is on the Pipeline. Continue its sales activity there.",
       );
   }
   async followDate(c: PoolClient, value?: string | null) {
@@ -301,6 +306,12 @@ export class ColdCallsService {
           throw new BadRequestException(
             "Closed call outcomes cannot have a callback",
           );
+        if (b.outcome === "answered" && !b.notes?.trim())
+          throw new BadRequestException({
+            code: "call_feedback_required",
+            message: "Write what the contact said on the call",
+            field: "notes",
+          });
         if (b.outcome === "callback" && !b.followUpAt)
           throw new BadRequestException("A callback date is required");
         const due = await this.followDate(c, b.followUpAt);
@@ -622,13 +633,16 @@ export class ColdCallsService {
         ).rows[0].n;
       const items = (
         await c.query(
-          `SELECT cc.id,cc.name,cc.phone,cc.source,cc.owner_user_id AS "ownerId",u.name AS owner,cc.assignment_expires_at AS "assignmentExpiresAt",cc.lead_id AS "leadId",cc.version,cc.created_at AS "createdAt",cc.outcome,cc.last_called_at AS "lastCalledAt",cc.follow_up_at AS "followUpAt",(cc.follow_up_at<=now() AND cc.lead_id IS NULL) AS "callbackDue",l.owner_user_id AS "leadOwnerId" FROM tenant.cold_calls cc LEFT JOIN tenant.users u ON u.company_id=cc.company_id AND u.id=cc.owner_user_id LEFT JOIN tenant.leads l ON l.company_id=cc.company_id AND l.id=cc.lead_id WHERE ${sql} ORDER BY (cc.follow_up_at IS NOT NULL AND cc.lead_id IS NULL) DESC,cc.follow_up_at ASC NULLS LAST,cc.created_at DESC,cc.id LIMIT $${args.length + 1} OFFSET $${args.length + 2}`,
+          `SELECT cc.id,cc.name,cc.phone,cc.source,cc.owner_user_id AS "ownerId",u.name AS owner,cc.assignment_expires_at AS "assignmentExpiresAt",cc.lead_id AS "leadId",cc.pipeline_status AS "pipelineStatus",cc.version,cc.created_at AS "createdAt",cc.outcome,cc.last_called_at AS "lastCalledAt",cc.follow_up_at AS "followUpAt",(cc.follow_up_at<=now() AND cc.lead_id IS NULL) AS "callbackDue",l.owner_user_id AS "leadOwnerId",lc.notes AS "lastComment",lc.created_at AS "lastCommentAt",lc.actor AS "lastCommentBy" FROM tenant.cold_calls cc LEFT JOIN tenant.users u ON u.company_id=cc.company_id AND u.id=cc.owner_user_id LEFT JOIN tenant.leads l ON l.company_id=cc.company_id AND l.id=cc.lead_id
+           LEFT JOIN LATERAL (SELECT a.notes,a.created_at,au.name AS actor FROM tenant.cold_call_activities a LEFT JOIN tenant.users au ON au.company_id=a.company_id AND au.id=a.actor_id WHERE a.company_id=cc.company_id AND a.cold_call_id=cc.id AND a.notes<>'' ORDER BY a.created_at DESC,a.id DESC LIMIT 1) lc ON true
+           WHERE ${sql} ORDER BY (cc.follow_up_at IS NOT NULL AND cc.lead_id IS NULL) DESC,cc.follow_up_at ASC NULLS LAST,cc.created_at DESC,cc.id LIMIT $${args.length + 1} OFFSET $${args.length + 2}`,
           [...args, q.limit, (q.page - 1) * q.limit],
         )
       ).rows.map((r) => ({
         ...r,
-        canConvert:
+        canMarkPotential:
           !r.leadId &&
+          !r.pipelineStatus &&
           !!r.ownerId &&
           !["wrong_number", "not_interested"].includes(r.outcome) &&
           canSee(p, r.ownerId),
@@ -746,46 +760,62 @@ export class ColdCallsService {
       },
     );
   }
-  async convert(p: Principal, id: string, b: ColdConvert) {
+  /** Moves a cold call onto (or along) the Pipeline board as a brokerage
+   * stage, starting with "potential" -- it never creates a tenant.leads
+   * row. Dragging the resulting card between Pipeline columns calls this
+   * same action again with the target status. */
+  async pipelineStatus(p: Principal, id: string, b: ColdPipelineStatus) {
+    if (!brokerageWorkspace(p)) throw new ForbiddenException();
     return this.sales.write(
       p,
       "leads.manage",
-      "cold_calls.convert:" + id,
+      "cold_calls.pipeline_status:" + id,
       b,
       async (c) => {
         const row = await this.row(c, p, id, true);
         if (!canSee(p, row.owner_user_id))
           throw new ForbiddenException(
-            "Only the assigned salesperson can convert this contact",
+            "Only the assigned salesperson can move this contact",
           );
         if (["not_interested", "wrong_number"].includes(row.outcome))
           throw new ConflictException(
-            "Record a new open call outcome before converting this contact",
+            "Record a new open call outcome before moving this contact onto the pipeline",
           );
         if (!row.owner_user_id)
-          throw new ConflictException("Assign this contact before converting");
+          throw new ConflictException("Assign this contact first");
         if (row.lead_id)
-          throw new ConflictException("Already converted to a lead");
+          throw new ConflictException(
+            "This contact is already linked to a lead",
+          );
         if (row.version !== b.version)
           throw new ConflictException("Record changed; refresh first");
-        const lead = await this.sales.createWithin(c, p, {
-          requestId: b.requestId,
-          name: row.name,
-          phone: row.phone,
-          segment: b.segment,
-          want: b.want,
-          source: "phone",
-          ownerId: row.owner_user_id,
-        } as any);
+        if (row.pipeline_status === b.status)
+          throw new ConflictException("Already at that pipeline stage");
         await c.query(
-          "UPDATE tenant.cold_calls SET lead_id=$3,converted_at=now(),follow_up_at=NULL,updated_at=now(),version=version+1 WHERE company_id=$1 AND id=$2",
-          [p.companyId, id, lead.id],
+          "UPDATE tenant.cold_calls SET pipeline_status=$3,follow_up_at=NULL,updated_at=now(),version=version+1 WHERE company_id=$1 AND id=$2",
+          [p.companyId, id, b.status],
         );
-        await this.activity(c, p, id, "converted", "", null, null, {
-          leadId: lead.id,
+        await this.activity(c, p, id, "pipeline_status", "", null, null, {
+          from: row.pipeline_status,
+          to: b.status,
         });
-        return { leadId: lead.id };
+        return { id, pipelineStatus: b.status };
       },
     );
+  }
+  /** Cold calls currently placed on the Pipeline board (never a full page's
+   * worth in practice -- this is a deliberate, manual per-contact action). */
+  async boardItems(p: Principal) {
+    if (!brokerageWorkspace(p)) return [];
+    await this.sales.access(p, "pipeline.read");
+    return this.db.tenant(p.companyId!, async (c) => {
+      const scope = await this.scope(c, p);
+      return (
+        await c.query(
+          `SELECT cc.id,cc.name,cc.phone,cc.owner_user_id,u.name AS owner_name,cc.pipeline_status,cc.version,cc.updated_at FROM tenant.cold_calls cc LEFT JOIN tenant.users u ON u.company_id=cc.company_id AND u.id=cc.owner_user_id WHERE cc.company_id=$1 AND ${scope.sql} AND cc.pipeline_status IS NOT NULL AND cc.lead_id IS NULL ORDER BY cc.updated_at DESC LIMIT 300`,
+          scope.args,
+        )
+      ).rows;
+    });
   }
 }
