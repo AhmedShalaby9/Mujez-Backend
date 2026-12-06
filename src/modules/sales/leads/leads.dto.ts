@@ -113,6 +113,11 @@ export class SalesQuery {
   budgetMaxMinor?: string;
   @IsOptional() @IsIn(["res", "com"]) @ApiPropertyOptional() segment?: string;
   @IsOptional() @IsUUID() @ApiPropertyOptional() ownerId?: string;
+  /** Only leads with no owner yet (the owner's assignment queue). */
+  @IsOptional()
+  @IsIn(["true"])
+  @ApiPropertyOptional({ enum: ["true"] })
+  unassigned?: string;
   @IsOptional() @IsUUID() @ApiPropertyOptional() campaignId?: string;
   @IsOptional()
   @Type(() => Number)
@@ -428,4 +433,3 @@ export class BulkTags extends BulkLeadsRequest {
   @ApiProperty({ type: [String] })
   declare tags: string[];
 }
-
