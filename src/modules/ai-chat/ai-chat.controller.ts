@@ -14,6 +14,7 @@ import {
   AiChatActionStatus,
   AiChatDelete,
   AiChatSend,
+  AiChatTranscribe,
   AiChatUpdate,
 } from "./ai-chat.dto.js";
 @RequireAccess(["company_admin", "company_user"])
@@ -25,6 +26,12 @@ export class AiChatController {
   }
   @Get("usage") usage(@Req() r: AuthRequest) {
     return this.s.usage(r.principal);
+  }
+  @Post("transcribe") transcribe(
+    @Req() r: AuthRequest,
+    @Body() b: AiChatTranscribe,
+  ) {
+    return this.s.transcribe(r.principal, b);
   }
   @Post("conversations/delete") removeMany(
     @Req() r: AuthRequest,

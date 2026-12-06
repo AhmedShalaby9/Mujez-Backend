@@ -22,10 +22,12 @@ import {
 } from "../../infrastructure/ai/kimi.client.js";
 import { AiChatToolsService } from "./ai-chat-tools.service.js";
 import { CRM_TOOLS } from "./ai-chat-tool-defs.js";
+import { GeminiTranscriptionClient } from "../../infrastructure/ai/gemini-transcription.client.js";
 import type {
   AiChatActionStatus,
   AiChatSend,
   AiChatUpdate,
+  AiChatTranscribe,
 } from "./ai-chat.dto.js";
 const MAX_TOOL_ITERATIONS = 6;
 const HOURLY_LIMIT = 30;
@@ -59,7 +61,19 @@ export class AiChatService {
     private readonly sales: SalesService,
     private readonly tools: AiChatToolsService,
     @Inject(KIMI_CHAT_CLIENT) private readonly client: KimiChatClient,
+    private readonly transcription: GeminiTranscriptionClient,
   ) {}
+  async transcribe(p: Principal, input: AiChatTranscribe) {
+    await this.access(p);
+    if (!/^audio\/(webm|ogg|mp4|mpeg|wav|x-m4a)(?:;.*)?$/i.test(input.mimeType))
+      throw new HttpException("Unsupported audio format", 415);
+    return {
+      text: await this.transcription.transcribe(
+        input.mimeType,
+        input.audioBase64,
+      ),
+    };
+  }
   /** The company owner, and company admins (sales_admin), may use the chat;
    * each person only ever sees their own chats. */
   private async access(p: Principal) {

@@ -32,6 +32,10 @@ PY
 install -m 600 "$active/.env" "$candidate/.env"
 install -m 600 "$active/admin.env" "$candidate/admin.env"
 install -m 600 "$active/api.env" "$candidate/api.env"
+if [[ -s "$incoming/gemini.env" ]]; then
+  sed -i '/^GEMINI_API_KEY=/d;/^GEMINI_TRANSCRIBE_MODEL=/d' "$candidate/api.env"
+  cat "$incoming/gemini.env" >> "$candidate/api.env"
+fi
 sed -i '/^API_IMAGE=/d' "$candidate/.env"
 printf 'API_IMAGE=mujez-production-api:%s\n' "$release_id" >> "$candidate/.env"
 dc() { docker compose --project-directory "$candidate" -f "$candidate/compose.yaml" "$@"; }

@@ -29,6 +29,12 @@ const schema = z.object({
   REDIS_URL: z.string().url(),
   TRUST_PROXY_CIDRS: z.string().default(""),
   CORS_ORIGINS: z.string().default("http://localhost:4200"),
+  GEMINI_API_KEY: z.string().min(10).optional(),
+  GEMINI_TRANSCRIBE_MODEL: z
+    .string()
+    .min(1)
+    .max(100)
+    .default("gemini-3.5-transcribe"),
 });
 export type Environment = z.infer<typeof schema>;
 export function parseEnvironment(input: NodeJS.ProcessEnv): Environment {
