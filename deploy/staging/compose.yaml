@@ -38,6 +38,8 @@ services:
     restart: unless-stopped
     environment:
       TRUST_PROXY_CIDRS: ${TRUST_PROXY_CIDRS:-}
+    volumes:
+      - /opt/mujez-mail/secrets/smtp:/run/mujez-mail-smtp:ro
     env_file:
       - path: ./api.env
         format: raw

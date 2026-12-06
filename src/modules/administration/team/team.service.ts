@@ -197,8 +197,8 @@ export class TeamService {
     ).rows[0];
     if (account) await this.guardAccount(p, account.user_id);
   }
-  private async isOffice(p: Principal) {
-    return !!(await this.db.platform(
+  private async officeRoles(p: Principal, roles: TeamRole[]) {
+    const office = await this.db.platform(
       async (c) =>
         (
           await c.query(
@@ -206,14 +206,10 @@ export class TeamService {
             [p.companyId],
           )
         ).rowCount,
-    ));
-  }
-  private async officeRoles(p: Principal, roles: TeamRole[]) {
-    const office = await this.isOffice(p);
-    // Offices have the office admin and sales agents only.
+    );
     if (office && (!roles.length || roles.some((r) => r !== "agent")))
       throw new BadRequestException(
-        "Real estate offices have Sales Agents only",
+        "Real estate offices can assign only Sales Agent and Team Lead",
       );
     // Brokerage companies are not restricted to the new sales ladder at the
     // database/provisioning level -- 'brokerage' is this platform's default
@@ -443,8 +439,7 @@ export class TeamService {
     id?: string,
   ) {
     const { hr } = await this.actor(p, "team.manage");
-    if (await this.isOffice(p))
-      throw new BadRequestException("Real estate offices don't use teams");
+    await this.brokerageOnly(p);
     // Validate account lifecycle as well as the tenant identity; revoked invitations
     // must not be assignable even when their tenant row still says invited.
     const eligible = new Set(
@@ -782,7 +777,7 @@ export class TeamService {
   async resend(p: Principal, accountId: string) {
     if ((await this.actor(p, "team.manage")).hr)
       await this.guardAccountById(p, accountId);
-    return this.db.platform(async (c) => {
+    const link = await this.db.platform(async (c) => {
       await c.query(
         "SELECT pg_advisory_xact_lock(hashtextextended($1,80425114))",
         ["team:" + p.companyId],
@@ -894,14 +889,33 @@ export class TeamService {
       return { status: next };
     });
   }
-  /**
-   * A company admin creates a one-time link (24 hours) for an active member to
-   * choose a new password. The admin shares it; earlier unused links stop
-   * working.
-   */
+  /** Permanently removes a company employee account and its CRM/HR/team data. */
+  async remove(p: Principal, accountId: string) {
+    if (!this.isOwner(p) || p.pool !== "company_admin")
+      throw new ForbiddenException(
+        "Only the company admin can delete team members",
+      );
+    try {
+      return await this.db.platform(async (c) => {
+        await c.query(
+          "SELECT pg_advisory_xact_lock(hashtextextended($1,80425114))",
+          ["team:" + p.companyId],
+        );
+        const result = await c.query(
+          "SELECT * FROM platform.delete_company_employee($1,$2,$3)",
+          [p.companyId, accountId, p.id],
+        );
+        return { status: "deleted", userId: result.rows[0].user_id };
+      });
+    } catch (e: any) {
+      if (e?.code === "P0002") throw new NotFoundException(e.message);
+      if (e?.code === "42501") throw new ForbiddenException(e.message);
+      throw e;
+    }
+  }
   async passwordResetLink(p: Principal, accountId: string) {
-    if ((await this.actor(p, "team.manage")).hr)
-      await this.guardAccountById(p, accountId);
+    const { hr } = await this.actor(p, "team.manage");
+    if (hr) await this.guardAccountById(p, accountId);
     const link = await this.db.platform(async (c) => {
       await c.query(
         "SELECT pg_advisory_xact_lock(hashtextextended($1,80425114))",
@@ -922,23 +936,22 @@ export class TeamService {
         "UPDATE platform.company_employee_password_resets SET revoked_at=now() WHERE account_id=$1 AND used_at IS NULL AND revoked_at IS NULL",
         [a.id],
       );
-      const token = randomBytes(32).toString("hex"),
-        expiresAt = (
-          await c.query(
-            `INSERT INTO platform.company_employee_password_resets(account_id,digest,created_by,expires_at) VALUES($1,$2,$3,now()+interval '24 hours') RETURNING expires_at`,
-            [a.id, digest(token), p.id],
-          )
-        ).rows[0].expires_at;
-      return {
-        accountId: a.id,
-        userId: a.user_id,
+      const token = randomBytes(32).toString("hex");
+      const expiresAt = (
+        await c.query(
+          `INSERT INTO platform.company_employee_password_resets(account_id,digest,created_by,expires_at) VALUES($1,$2,$3,now()+interval '24 hours') RETURNING expires_at`,
+          [a.id, digest(token), p.id],
+        )
+      ).rows[0].expires_at;
+      const result = {
+        status: "reset_link",
         token,
         expiresAt,
         email: a.email,
+        userId: a.user_id,
       };
+      return result;
     });
-    // Platform and tenant data use separate connections, so the audit follows
-    // the committed link (the same order invite() uses for its tenant step).
     await this.db.tenant(p.companyId!, (tc) =>
       recordTenantEvent(tc, {
         companyId: p.companyId!,
@@ -946,57 +959,51 @@ export class TeamService {
         action: "employee.password_reset_link",
         resourceType: "user",
         resourceId: link.userId,
-        payload: { accountId: link.accountId },
+        payload: { accountId },
       }),
     );
-    return {
-      status: "reset_link",
-      token: link.token,
-      expiresAt: link.expiresAt,
-      email: link.email,
-    };
+    delete (link as any).userId;
+    return link;
   }
-  /** The member opens the link and sets a new password; their sessions end. */
   async resetPassword(input: TeamActivate) {
     const hash = await hashPassword(input.password);
-    const invalid = () =>
-      new BadRequestException("Reset link invalid or expired");
-    const r = await this.db.platform(async (c) => {
-      const row = (
+    const row = await this.db.platform(async (c) => {
+      const found = (
         await c.query(
           `SELECT r.id,r.account_id,a.company_id,a.user_id FROM platform.company_employee_password_resets r
            JOIN platform.company_employee_accounts a ON a.id=r.account_id
            JOIN platform.companies co ON co.id=a.company_id
            WHERE r.digest=$1 AND r.used_at IS NULL AND r.revoked_at IS NULL AND r.expires_at>now()
-             AND a.status='active' AND co.status IN ('pending','trial','active')
-           FOR UPDATE OF r,a`,
+             AND a.status='active' AND co.status IN ('pending','trial','active') FOR UPDATE OF r,a`,
           [digest(input.token)],
         )
       ).rows[0];
-      if (!row) throw invalid();
+      if (!found)
+        throw new BadRequestException("Reset link invalid or expired");
       const updated = await c.query(
         "UPDATE platform.company_employee_credentials SET password_hash=$2 WHERE account_id=$1",
-        [row.account_id, hash],
+        [found.account_id, hash],
       );
-      if (!updated.rowCount) throw invalid();
+      if (!updated.rowCount)
+        throw new BadRequestException("Reset link invalid or expired");
       await c.query(
         "UPDATE platform.company_employee_password_resets SET used_at=now() WHERE id=$1",
-        [row.id],
+        [found.id],
       );
       await c.query(
         "DELETE FROM platform.company_employee_sessions WHERE account_id=$1",
-        [row.account_id],
+        [found.account_id],
       );
-      return row;
+      return found;
     });
-    await this.db.tenant(r.company_id, (tc) =>
+    await this.db.tenant(row.company_id, (tc) =>
       recordTenantEvent(tc, {
-        companyId: r.company_id,
-        actorId: r.user_id,
+        companyId: row.company_id,
+        actorId: row.user_id,
         action: "employee.password_reset",
         resourceType: "user",
-        resourceId: r.user_id,
-        payload: { accountId: r.account_id },
+        resourceId: row.user_id,
+        payload: { accountId: row.account_id },
       }),
     );
     return { status: "password_reset" };

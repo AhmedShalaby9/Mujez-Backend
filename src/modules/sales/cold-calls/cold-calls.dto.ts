@@ -18,6 +18,7 @@ import {
 } from "class-validator";
 import { SalesRequest, BROKERAGE_LEAD_STATUSES } from "../leads/leads.dto.js";
 export const CALL_OUTCOMES = [
+  "answered",
   "no_answer",
   "busy",
   "wrong_number",

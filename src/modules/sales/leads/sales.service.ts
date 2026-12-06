@@ -154,6 +154,7 @@ function filters(p: Principal, q: SalesQuery, board = false) {
     args.push(q.ownerId);
     where.push("l.owner_user_id=$" + args.length);
   }
+  if (q.unassigned === "true") where.push("l.owner_user_id IS NULL");
   if (q.campaignId) {
     args.push(q.campaignId);
     where.push("l.campaign_id=$" + args.length);
