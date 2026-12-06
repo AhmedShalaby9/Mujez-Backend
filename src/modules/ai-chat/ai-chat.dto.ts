@@ -17,6 +17,14 @@ export class AiChatSend extends SalesRequest {
   @ApiProperty()
   declare message: string;
 }
+export class AiChatTranscribe {
+  @IsString()
+  @Length(1, 100)
+  mimeType!: string;
+  @IsString()
+  @Length(100, 15_000_000)
+  audioBase64!: string;
+}
 export class AiChatUpdate {
   @IsOptional()
   @IsString()

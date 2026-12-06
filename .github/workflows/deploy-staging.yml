@@ -37,6 +37,7 @@ jobs:
       - name: Upload configuration, migrate, and deploy
         env:
           STAGING_ENV: ${{ secrets.STAGING_ENV }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           BACKEND_PATH: ${{ vars.BACKEND_PATH || '/opt/mujez-staging/backend' }}
         run: |
           set -euo pipefail
@@ -47,6 +48,7 @@ jobs:
           incoming="/tmp/mujez-backend-$release_id"
           trap 'rm -f "$RUNNER_TEMP/staging.env"; ssh staging-actions "rm -f $incoming/staging.env" || true' EXIT
           printf '%s\n' "$STAGING_ENV" > "$RUNNER_TEMP/staging.env"
+          if [[ -n "${GEMINI_API_KEY:-}" ]]; then printf 'GEMINI_API_KEY=%s\n' "$GEMINI_API_KEY" >> "$RUNNER_TEMP/staging.env"; fi
           tar --exclude='*.env' --exclude='.env*' --exclude='__pycache__' -czf "$RUNNER_TEMP/source.tar.gz" \
             Dockerfile .dockerignore package.json package-lock.json tsconfig.json src assets scripts database deploy
           ssh staging-actions "install -d -m 700 $incoming"
