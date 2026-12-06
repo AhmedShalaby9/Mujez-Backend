@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Query,
   HttpCode,
@@ -181,6 +182,11 @@ export class TeamController {
     @Req() req: AuthRequest,
   ) {
     return this.service.status(req.principal, id, input);
+  }
+  @Delete(":id")
+  @RequireAccess(["company_admin"])
+  remove(@Param("id") id: string, @Req() req: AuthRequest) {
+    return this.service.remove(req.principal, id);
   }
 }
 @Controller("api/v1/team")

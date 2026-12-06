@@ -892,6 +892,30 @@ export class TeamService {
       return { status: next };
     });
   }
+  /** Permanently removes a company employee account and its CRM/HR/team data. */
+  async remove(p: Principal, accountId: string) {
+    if (!this.isOwner(p) || p.pool !== "company_admin")
+      throw new ForbiddenException(
+        "Only the company admin can delete team members",
+      );
+    try {
+      return await this.db.platform(async (c) => {
+        await c.query(
+          "SELECT pg_advisory_xact_lock(hashtextextended($1,80425114))",
+          ["team:" + p.companyId],
+        );
+        const result = await c.query(
+          "SELECT * FROM platform.delete_company_employee($1,$2,$3)",
+          [p.companyId, accountId, p.id],
+        );
+        return { status: "deleted", userId: result.rows[0].user_id };
+      });
+    } catch (e: any) {
+      if (e?.code === "P0002") throw new NotFoundException(e.message);
+      if (e?.code === "42501") throw new ForbiddenException(e.message);
+      throw e;
+    }
+  }
   async activate(input: TeamActivate) {
     const hash = await hashPassword(input.password);
     try {
