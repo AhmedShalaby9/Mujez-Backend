@@ -170,8 +170,18 @@ export class ColdDistribution extends SalesRequest {
   @IsOptional() @IsUUID() @ApiPropertyOptional() ownerId?: string;
   @IsOptional()
   @IsUUID()
-  @ApiPropertyOptional({ description: "Hands the contacts to the team leader" })
+  @ApiPropertyOptional({ description: "Hands the contacts to a team" })
   teamId?: string;
+  /** For a team: `leader` gives everything to the team leader, `members`
+   * splits the contacts evenly at random among the members without the leader,
+   * `all` splits them among the members and the leader. */
+  @IsOptional()
+  @IsIn(["leader", "members", "all"])
+  @ApiPropertyOptional({
+    enum: ["leader", "members", "all"],
+    default: "leader",
+  })
+  split?: "leader" | "members" | "all";
   @IsOptional()
   @IsInt()
   @Min(1)

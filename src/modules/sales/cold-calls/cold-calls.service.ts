@@ -453,7 +453,8 @@ export class ColdCallsService {
     );
   }
   /** Hands every open, unassigned contact of a source to one salesperson, or to
-   * a team's leader, for a number of days. */
+   * a team for a number of days: all to its leader, or split evenly at random
+   * among its members (with or without the leader). */
   async distribute(p: Principal, b: ColdDistribution) {
     if (!this.isManager(p))
       throw new ForbiddenException(
@@ -461,7 +462,10 @@ export class ColdCallsService {
       );
     if (!!b.ownerId === !!b.teamId)
       throw new BadRequestException("Choose a salesperson or a team");
+    if (b.split && !b.teamId)
+      throw new BadRequestException("Splitting applies to a team only");
     const days = b.days ?? 1;
+    const split = b.split ?? "leader";
     return this.sales.write(
       p,
       "leads.manage",
@@ -469,7 +473,7 @@ export class ColdCallsService {
       b,
       async (c) => {
         await releaseExpiredColdCalls(c, p.companyId!);
-        let ownerId = b.ownerId,
+        let owners: string[] = [b.ownerId!],
           teamName: string | null = null;
         if (b.teamId) {
           const team = (
@@ -478,28 +482,61 @@ export class ColdCallsService {
               [p.companyId, b.teamId],
             )
           ).rows[0];
-          if (!team?.lead_user_id)
-            throw new BadRequestException("Choose a team with a team leader");
-          ownerId = team.lead_user_id;
+          if (!team) throw new BadRequestException("Choose a team");
           teamName = team.name;
+          if (split === "leader") {
+            if (!team.lead_user_id)
+              throw new BadRequestException("Choose a team with a team leader");
+            owners = [team.lead_user_id];
+          } else {
+            const members = (
+              await c.query(
+                "SELECT id FROM tenant.users WHERE company_id=$1 AND team_id=$2 AND deleted_at IS NULL",
+                [p.companyId, b.teamId],
+              )
+            ).rows.map((r) => r.id as string);
+            const allowed = new Set(
+              (await this.allowedOwners(c, p)).map((x) => x.id as string),
+            );
+            const pool = new Set(members);
+            if (split === "members") pool.delete(team.lead_user_id);
+            else if (team.lead_user_id) pool.add(team.lead_user_id);
+            owners = [...pool].filter((id) => allowed.has(id));
+            if (!owners.length)
+              throw new BadRequestException(
+                split === "members"
+                  ? "This team has no active members besides its leader"
+                  : "This team has no active members",
+              );
+          }
         }
-        await this.owner(c, p, ownerId!);
+        for (const id of owners) await this.owner(c, p, id);
+        // Contacts are shuffled and dealt in turn, so each person gets an
+        // even share; who gets the leftover ones is random too.
         const result = (
           await c.query(
-            `WITH picked AS (
+            `WITH locked AS (
                SELECT cc.id FROM tenant.cold_calls cc WHERE cc.company_id=$1 AND cc.source=$2 AND ${DISTRIBUTABLE} FOR UPDATE
+             ), dealt AS (
+               SELECT l.id,o.owner_id FROM (SELECT id,row_number() OVER (ORDER BY random()) AS n FROM locked) l
+               JOIN (SELECT owner_id,row_number() OVER (ORDER BY random()) AS n FROM unnest($3::uuid[]) AS owner_id) o
+                 ON o.n = ((l.n-1) % cardinality($3::uuid[])) + 1
              ), given AS (
-               UPDATE tenant.cold_calls cc SET owner_user_id=$3,assignment_expires_at=now()+make_interval(days=>$4),version=cc.version+1,updated_at=now()
-               FROM picked WHERE cc.company_id=$1 AND cc.id=picked.id RETURNING cc.id,cc.assignment_expires_at
+               UPDATE tenant.cold_calls cc SET owner_user_id=d.owner_id,assignment_expires_at=now()+make_interval(days=>$4),version=cc.version+1,updated_at=now()
+               FROM dealt d WHERE cc.company_id=$1 AND cc.id=d.id RETURNING cc.id,cc.owner_user_id,cc.assignment_expires_at
              ), logged AS (
                INSERT INTO tenant.cold_call_activities(company_id,cold_call_id,actor_id,kind,details)
-               SELECT $1,g.id,$5,'assigned',jsonb_build_object('distribution',true,'ownerId',$3::uuid,'ownerName',(SELECT name FROM tenant.users WHERE company_id=$1 AND id=$3),'teamName',$6::text,'days',$4::int,'expiresAt',g.assignment_expires_at)
+               SELECT $1,g.id,$5,'assigned',jsonb_build_object('distribution',true,'ownerId',g.owner_user_id,'ownerName',(SELECT name FROM tenant.users WHERE company_id=$1 AND id=g.owner_user_id),'teamName',$6::text,'days',$4::int,'expiresAt',g.assignment_expires_at)
                FROM given g RETURNING 1
              )
-             SELECT (SELECT count(*)::int FROM logged) AS assigned,(SELECT max(assignment_expires_at) FROM given) AS "expiresAt"`,
-            [p.companyId, b.source, ownerId, days, p.id, teamName],
+             SELECT (SELECT count(*)::int FROM logged) AS assigned,(SELECT max(assignment_expires_at) FROM given) AS "expiresAt",
+               (SELECT coalesce(jsonb_agg(jsonb_build_object('ownerId',x.owner_user_id,'ownerName',u.name,'assigned',x.n) ORDER BY u.name),'[]'::jsonb)
+                  FROM (SELECT owner_user_id,count(*)::int AS n FROM given GROUP BY owner_user_id) x
+                  JOIN tenant.users u ON u.company_id=$1 AND u.id=x.owner_user_id) AS "perOwner"`,
+            [p.companyId, b.source, owners, days, p.id, teamName],
           )
         ).rows[0];
+        const ownerId = owners.length === 1 ? owners[0] : null;
         if (!result.assigned)
           throw new ConflictException(
             "This source has no unassigned contacts left to distribute",
@@ -514,12 +551,18 @@ export class ColdCallsService {
             source: b.source,
             ownerId,
             teamId: b.teamId ?? null,
+            split: b.teamId ? split : null,
             days,
             assigned: result.assigned,
+            perOwner: result.perOwner,
           },
           payload: { assigned: result.assigned },
         });
-        return { assigned: result.assigned, expiresAt: result.expiresAt };
+        return {
+          assigned: result.assigned,
+          expiresAt: result.expiresAt,
+          perOwner: result.perOwner,
+        };
       },
     );
   }
