@@ -35,6 +35,10 @@ export const needsSchema = z
     furnishing: z.enum(["", "furnished", "semi", "unfurnished"]).default(""),
     saleBudgetMinor: money.nullable().default(null),
     rentBudgetMinor: money.nullable().default(null),
+    saleBudgetFromMinor: money.nullable().default(null),
+    saleBudgetToMinor: money.nullable().default(null),
+    rentBudgetFromMinor: money.nullable().default(null),
+    rentBudgetToMinor: money.nullable().default(null),
     minBedrooms: z.number().int().min(0).max(50).nullable().default(null),
     minBathrooms: z.number().int().min(0).max(50).nullable().default(null),
     minArea: z.number().min(0).max(1000000).nullable().default(null),
@@ -45,6 +49,20 @@ export const needsSchema = z
   .refine(
     (v) => v.minArea === null || v.maxArea === null || v.minArea <= v.maxArea,
     "Area range invalid",
+  )
+  .refine(
+    (v) =>
+      v.saleBudgetFromMinor === null ||
+      v.saleBudgetToMinor === null ||
+      BigInt(v.saleBudgetFromMinor) <= BigInt(v.saleBudgetToMinor),
+    "Purchase budget range invalid",
+  )
+  .refine(
+    (v) =>
+      v.rentBudgetFromMinor === null ||
+      v.rentBudgetToMinor === null ||
+      BigInt(v.rentBudgetFromMinor) <= BigInt(v.rentBudgetToMinor),
+    "Rent budget range invalid",
   );
 export const clientSchema = z
   .object({

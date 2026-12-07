@@ -616,6 +616,14 @@ export class OfficeService {
         );
       const needs = {
         ...x.needs,
+        saleBudgetFromMinor:
+          x.needs.saleBudgetFromMinor ?? x.needs.saleBudgetMinor,
+        saleBudgetToMinor:
+          x.needs.saleBudgetToMinor ?? x.needs.saleBudgetMinor,
+        rentBudgetFromMinor:
+          x.needs.rentBudgetFromMinor ?? x.needs.rentBudgetMinor,
+        rentBudgetToMinor:
+          x.needs.rentBudgetToMinor ?? x.needs.rentBudgetMinor,
         projectIds: await this.clientProjects(
           c,
           p,
@@ -938,7 +946,7 @@ export class OfficeService {
             );
           const price =
             view === "clients"
-              ? `(${json}->>'${q.purpose === "rent" ? "rentBudgetMinor" : "saleBudgetMinor"}')::bigint`
+              ? `coalesce((${json}->>'${q.purpose === "rent" ? "rentBudgetToMinor" : "saleBudgetToMinor"}')::bigint,(${json}->>'${q.purpose === "rent" ? "rentBudgetMinor" : "saleBudgetMinor"}')::bigint)`
               : `(${json}->>'${q.purpose === "rent" ? "rentMinor" : "saleMinor"}')::bigint`;
           for (const [key, expr, op] of [
             ["minPrice", price, ">="],
@@ -1407,11 +1415,15 @@ export class OfficeService {
           throw new BadRequestException(
             "Purpose differs from the saved client needs",
           );
-        const budget =
-          n[purpose === "rent" ? "rentBudgetMinor" : "saleBudgetMinor"];
-        if (!budget || BigInt(budget) <= 0n)
+        const prefix = purpose === "rent" ? "rentBudget" : "saleBudget";
+        const from =
+          n[prefix + "FromMinor"] ?? n[prefix + "Minor"] ?? null;
+        const to = n[prefix + "ToMinor"] ?? n[prefix + "Minor"] ?? from;
+        if ((!from && !to) || BigInt(to ?? from ?? "0") <= 0n)
           throw new BadRequestException("Save a positive client budget first");
-        const max = (BigInt(budget) * 110n) / 100n;
+        const lower = BigInt(from ?? "0");
+        const budget = BigInt(to ?? from!);
+        const max = (budget * 110n) / 100n;
         const rows = (
           await c.query(
             `SELECT p.*,u.name AS responsible_name,a.name AS creator_name,d.lease_end::text AS lease_end
@@ -1419,20 +1431,21 @@ export class OfficeService {
           JOIN tenant.users a ON a.company_id=p.company_id AND a.id=p.created_by
           LEFT JOIN tenant.office_deals d ON d.company_id=p.company_id AND d.property_id=p.id AND d.status='rented'
           WHERE p.company_id=$1 AND (p.data->>'purpose'=$2 OR p.data->>'purpose'='both')
-          AND (p.data->>$3)::bigint>0 AND (p.data->>$3)::bigint<=$4::bigint
-          AND (p.status='available' OR (p.status='rented' AND $5::date IS NOT NULL AND d.lease_end<=$5::date))
-          AND coalesce((p.data->>'availableOn')::date,(now() AT TIME ZONE 'Africa/Cairo')::date)<=coalesce($5::date,(now() AT TIME ZONE 'Africa/Cairo')::date)
-          AND ($6::text IS NULL OR p.data->>'type'=$6) AND ($7::text IS NULL OR p.data->>'furnishing'=$7)
-          AND ($8::int IS NULL OR (p.data->>'bedrooms')::int>=$8) AND ($9::int IS NULL OR (p.data->>'bathrooms')::int>=$9)
-          AND ($10::numeric IS NULL OR (p.data->>'area')::numeric>=$10) AND ($11::numeric IS NULL OR (p.data->>'area')::numeric<=$11)
-          AND (cardinality($12::text[])=0 OR EXISTS(SELECT 1 FROM unnest($12::text[]) need WHERE strpos(translate(lower(concat_ws(' ',p.data->>'areaName',p.data->>'city',p.data->>'address')),'أإآى','اااي'),translate(lower(need),'أإآى','اااي'))>0))
-          AND ($13::boolean OR p.city_id=ANY($14::uuid[]))
-          AND ($15::uuid[] IS NULL OR p.city_id=ANY($15::uuid[]))
+          AND (p.data->>$3)::bigint>=$4::bigint AND (p.data->>$3)::bigint<=$5::bigint
+          AND (p.status='available' OR (p.status='rented' AND $6::date IS NOT NULL AND d.lease_end<=$6::date))
+          AND coalesce((p.data->>'availableOn')::date,(now() AT TIME ZONE 'Africa/Cairo')::date)<=coalesce($6::date,(now() AT TIME ZONE 'Africa/Cairo')::date)
+          AND ($7::text IS NULL OR p.data->>'type'=$7) AND ($8::text IS NULL OR p.data->>'furnishing'=$8)
+          AND ($9::int IS NULL OR (p.data->>'bedrooms')::int>=$9) AND ($10::int IS NULL OR (p.data->>'bathrooms')::int>=$10)
+          AND ($11::numeric IS NULL OR (p.data->>'area')::numeric>=$11) AND ($12::numeric IS NULL OR (p.data->>'area')::numeric<=$12)
+          AND (cardinality($13::text[])=0 OR EXISTS(SELECT 1 FROM unnest($13::text[]) need WHERE strpos(translate(lower(concat_ws(' ',p.data->>'areaName',p.data->>'city',p.data->>'address')),'أإآى','اااي'),translate(lower(need),'أإآى','اااي'))>0))
+          AND ($14::boolean OR p.city_id=ANY($15::uuid[]))
+          AND ($16::uuid[] IS NULL OR p.city_id=ANY($16::uuid[]))
           ORDER BY (p.data->>$3)::bigint,p.id LIMIT 1000`,
             [
               p.companyId,
               purpose,
               purpose === "rent" ? "rentMinor" : "saleMinor",
+              lower.toString(),
               max.toString(),
               n.moveIn ?? null,
               n.type || null,
@@ -1523,7 +1536,7 @@ export class OfficeService {
         return {
           items: items.slice(0, 24),
           total: items.length,
-          budgetMinor: budget,
+          budgetMinor: budget.toString(),
           maxMinor: max.toString(),
           purpose,
           asOf: new Date().toISOString(),
