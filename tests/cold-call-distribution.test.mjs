@@ -303,3 +303,48 @@ test("a manager's assignment has no end and lasts until revoked", async () => {
     409,
   );
 });
+
+test("a team's contacts can be split evenly at random among its members, with or without the leader", async () => {
+  const counts = (rows) =>
+    rows.reduce((m, r) => ({ ...m, [r.ownerId]: (m[r.ownerId] ?? 0) + 1 }), {});
+  await upload("Split members", 30, { unassigned: "true" });
+  await h.post(
+    "cold-calls/distribute",
+    b({ source: "Split members", ownerId: solo.id, split: "members" }),
+    400,
+  );
+  await h.post(
+    "cold-calls/distribute",
+    b({ source: "Split members", teamId: team.id, split: "everyone" }),
+    400,
+  );
+  const done = (
+    await h.post(
+      "cold-calls/distribute",
+      b({ source: "Split members", teamId: team.id, split: "members" }),
+    )
+  ).body;
+  assert.equal(done.assigned, 30);
+  assert.deepEqual(counts(await bySource("Split members")), {
+    [advisor.id]: 15,
+    [senior.id]: 15,
+  });
+  assert.deepEqual(
+    done.perOwner.map((x) => x.assigned),
+    [15, 15],
+  );
+  const [entry] = await history((await bySource("Split members"))[0].id);
+  assert.equal(entry.details.teamName, "Distribution team");
+
+  await upload("Split all", 10, { unassigned: "true" });
+  await h.post(
+    "cold-calls/distribute",
+    b({ source: "Split all", teamId: team.id, split: "all" }),
+  );
+  const shares = Object.values(counts(await bySource("Split all"))).sort();
+  assert.deepEqual(shares, [3, 3, 4]);
+  const owners = new Set((await bySource("Split all")).map((r) => r.ownerId));
+  assert.ok(
+    owners.has(leader.id) && owners.has(advisor.id) && owners.has(senior.id),
+  );
+});
