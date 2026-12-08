@@ -37,6 +37,8 @@ export class ColdQuery {
   @ApiPropertyOptional()
   callback?: string;
   @IsOptional() @IsUUID() @ApiPropertyOptional() ownerId?: string;
+  /** Contacts owned by a sales team's members or its leader. */
+  @IsOptional() @IsUUID() @ApiPropertyOptional() teamId?: string;
   @IsOptional() @IsIn(CALL_OUTCOMES) @ApiPropertyOptional() outcome?: string;
   @IsOptional() @IsString() @MaxLength(100) @ApiPropertyOptional() q?: string;
   @IsOptional()
@@ -211,7 +213,8 @@ export class ColdDistribution extends SalesRequest {
   @Min(1)
   @Max(100000)
   @ApiPropertyOptional({
-    description: "How many contacts to distribute (oldest first); all when omitted",
+    description:
+      "How many contacts to distribute (oldest first); all when omitted",
   })
   count?: number;
 }
