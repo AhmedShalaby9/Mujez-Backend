@@ -453,9 +453,10 @@ export class ColdCallsService {
       },
     );
   }
-  /** Hands every open, unassigned contact of a source to one salesperson, or to
-   * a team for a number of days: all to its leader, or split evenly at random
-   * among its members (with or without the leader). */
+  /** Hands the open, unassigned contacts of a source (all of them, or the
+   * oldest `count`) to one salesperson, or to a team for a number of days: all
+   * to its leader, or split evenly at random among its members (with or
+   * without the leader). */
   async distribute(p: Principal, b: ColdDistribution) {
     if (!this.isManager(p))
       throw new ForbiddenException(
@@ -512,12 +513,24 @@ export class ColdCallsService {
           }
         }
         for (const id of owners) await this.owner(c, p, id);
+        if (b.count) {
+          const available = (
+            await c.query(
+              `SELECT count(*)::int AS n FROM tenant.cold_calls cc WHERE cc.company_id=$1 AND cc.source=$2 AND ${DISTRIBUTABLE}`,
+              [p.companyId, b.source],
+            )
+          ).rows[0].n;
+          if (available && b.count > available)
+            throw new BadRequestException(
+              `Only ${available} unassigned contacts are available in this source`,
+            );
+        }
         // Contacts are shuffled and dealt in turn, so each person gets an
         // even share; who gets the leftover ones is random too.
         const result = (
           await c.query(
             `WITH locked AS (
-               SELECT cc.id FROM tenant.cold_calls cc WHERE cc.company_id=$1 AND cc.source=$2 AND ${DISTRIBUTABLE} FOR UPDATE
+               SELECT cc.id FROM tenant.cold_calls cc WHERE cc.company_id=$1 AND cc.source=$2 AND ${DISTRIBUTABLE} ORDER BY cc.created_at,cc.id LIMIT $7 FOR UPDATE
              ), dealt AS (
                SELECT l.id,o.owner_id FROM (SELECT id,row_number() OVER (ORDER BY random()) AS n FROM locked) l
                JOIN (SELECT owner_id,row_number() OVER (ORDER BY random()) AS n FROM unnest($3::uuid[]) AS owner_id) o
@@ -534,7 +547,7 @@ export class ColdCallsService {
                (SELECT coalesce(jsonb_agg(jsonb_build_object('ownerId',x.owner_user_id,'ownerName',u.name,'assigned',x.n) ORDER BY u.name),'[]'::jsonb)
                   FROM (SELECT owner_user_id,count(*)::int AS n FROM given GROUP BY owner_user_id) x
                   JOIN tenant.users u ON u.company_id=$1 AND u.id=x.owner_user_id) AS "perOwner"`,
-            [p.companyId, b.source, owners, days, p.id, teamName],
+            [p.companyId, b.source, owners, days, p.id, teamName, b.count ?? null],
           )
         ).rows[0];
         const ownerId = owners.length === 1 ? owners[0] : null;
@@ -554,6 +567,7 @@ export class ColdCallsService {
             teamId: b.teamId ?? null,
             split: b.teamId ? split : null,
             days,
+            count: b.count ?? null,
             assigned: result.assigned,
             perOwner: result.perOwner,
           },
