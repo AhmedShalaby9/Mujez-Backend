@@ -34,6 +34,12 @@ export const employeeInput = z
     joiningDate: date,
     endDate: date,
     notes: text(4000).default(""),
+    /** Monthly base salary in EGP minor units. Company admin only, with HR
+     * and Finance on; omitted leaves the current salary unchanged. */
+    salaryMinor: z
+      .string()
+      .regex(/^[1-9][0-9]{0,14}$/, "Enter a salary greater than zero")
+      .optional(),
   })
   .strict()
   .refine((b) => !b.endDate || !b.joiningDate || b.endDate >= b.joiningDate, {
