@@ -204,6 +204,16 @@ export class ColdDistribution extends SalesRequest {
   @Max(365)
   @ApiPropertyOptional({ default: 1 })
   days?: number;
+  /** How many of the source's open, unassigned contacts to hand out, from the
+   * oldest upload first. Omitted: all of them. */
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(100000)
+  @ApiPropertyOptional({
+    description: "How many contacts to distribute (oldest first); all when omitted",
+  })
+  count?: number;
 }
 export class ColdRevoke extends SalesRequest {
   @IsArray()
