@@ -645,11 +645,13 @@ export class ColdCallsService {
         where.push(
           q.status === "converted"
             ? "cc.lead_id IS NOT NULL"
-            : q.status === "closed"
-              ? "cc.lead_id IS NULL AND cc.outcome IN ('not_interested','wrong_number')"
-              : q.status === "open"
-                ? "cc.lead_id IS NULL AND coalesce(cc.outcome,'') NOT IN ('not_interested','wrong_number')"
-                : "cc.lead_id IS NULL",
+            : q.status === "pipeline"
+              ? "cc.pipeline_status IS NOT NULL"
+              : q.status === "closed"
+                ? "cc.lead_id IS NULL AND cc.outcome IN ('not_interested','wrong_number')"
+                : q.status === "open"
+                  ? "cc.lead_id IS NULL AND coalesce(cc.outcome,'') NOT IN ('not_interested','wrong_number')"
+                  : "cc.lead_id IS NULL",
         );
       if (q.outcome) {
         args.push(q.outcome);

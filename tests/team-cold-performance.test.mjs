@@ -103,6 +103,30 @@ test("counts real logged attempts and conversion once, credits the actor after r
   assert.equal(p.coldCalls.items.length, 2);
   assert(!p.coldCalls.items.some((x) => x.id === outside.id));
 });
+test("a cold call's first move onto the pipeline counts once; moving it between statuses does not", async () => {
+  const before = (await report()).coldCalls.items.find(
+    (x) => x.id === lead.id,
+  ).convertedToLeads;
+  const r = (
+    await h.db.query(
+      "SELECT id FROM tenant.cold_calls WHERE company_id=$1 LIMIT 1",
+      [owner.companyId],
+    )
+  ).rows[0];
+  for (const details of [
+    { from: null, to: "potential" },
+    { from: "potential", to: "hot_case" },
+  ])
+    await h.db.query(
+      "INSERT INTO tenant.cold_call_activities(company_id,cold_call_id,actor_id,kind,details) VALUES($1,$2,$3,'pipeline_status',$4)",
+      [owner.companyId, r.id, lead.id, details],
+    );
+  const after = (await report()).coldCalls.items.find(
+    (x) => x.id === lead.id,
+  ).convertedToLeads;
+  assert.equal(after, before + 1);
+});
+
 test("all six outcomes use immutable call history and Cairo midnight period boundaries, not the latest contact outcome", async () => {
   const r = await contact("Dated historical outreach", outside.id);
   for (const outcome of ["busy", "wrong_number", "not_interested", "callback"])
@@ -228,3 +252,4 @@ test("only the current team lead sees current roster metrics, including multi-ro
   h.state.principal = lead;
   await h.get("team/my-team/performance", 404);
 });
+

@@ -226,10 +226,10 @@ export class TeamWorkService {
     const coldActivities = (
       await c.query(
         `SELECT actor_id AS id,count(*) FILTER(WHERE kind='call')::int AS calls,
-        count(*) FILTER(WHERE kind='converted')::int AS "convertedToLeads",
+        count(*) FILTER(WHERE kind='converted' OR (kind='pipeline_status' AND coalesce(details->>'from','')=''))::int AS "convertedToLeads",
         jsonb_build_object(${CALL_OUTCOMES.map((outcome) => `'${outcome}',count(*) FILTER(WHERE kind='call' AND outcome='${outcome}')::int`).join(",")}) AS outcomes
         FROM tenant.cold_call_activities WHERE company_id=$1 AND actor_id=ANY($2::uuid[])
-        AND kind IN ('call','converted') AND created_at>=($3::date::timestamp AT TIME ZONE 'Africa/Cairo') AND created_at<=$4::timestamptz
+        AND kind IN ('call','converted','pipeline_status') AND created_at>=($3::date::timestamp AT TIME ZONE 'Africa/Cairo') AND created_at<=$4::timestamptz
         GROUP BY actor_id`,
         [p.companyId, ids, clock.since, clock.at],
       )
