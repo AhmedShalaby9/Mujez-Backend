@@ -348,3 +348,35 @@ test("the source typed at upload is saved on each contact, listed and filterable
   h.state.principal = other;
   assert.deepEqual((await h.get("cold-calls/options")).body.sources, []);
 });
+test("an optional project column is saved on each contact, listed, searchable and shown in history", async () => {
+  const list = async (query = "") =>
+    (await h.get("cold-calls?status=all&limit=100" + query)).body.items;
+  const raw =
+    "name,phone,project\nProject One,01099991001,  Mountain   View \nProject None,01099991002,\n";
+  const preview = (await upload("preview", raw, { projectColumn: 3 })).body;
+  assert.equal(preview.sample[0].project, "Mountain View");
+  await upload("import", raw, { requestId: randomUUID(), projectColumn: 3 });
+  await upload("import", "name,phone\nNo Project Column,01099991003\n", {
+    requestId: randomUUID(),
+  });
+  for (const bad of [1, 2, 9])
+    await upload(
+      "import",
+      raw,
+      { requestId: randomUUID(), projectColumn: bad },
+      400,
+    );
+  const all = await list();
+  const one = all.find((r) => r.name === "Project One");
+  assert.equal(one.project, "Mountain View");
+  assert.equal(all.find((r) => r.name === "Project None").project, "");
+  assert.equal(all.find((r) => r.name === "No Project Column").project, "");
+  assert.deepEqual(
+    (await list("&q=" + encodeURIComponent("mountain"))).map((r) => r.name),
+    ["Project One"],
+  );
+  assert.equal(
+    (await h.get(`cold-calls/${one.id}/history`)).body.item.project,
+    "Mountain View",
+  );
+});

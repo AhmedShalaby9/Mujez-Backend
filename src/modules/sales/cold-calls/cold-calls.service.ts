@@ -245,6 +245,7 @@ export class ColdCallsService {
           name: r.name,
           phone: r.phone,
           source: r.source,
+          project: r.project,
           ownerId: r.owner_user_id,
           assignmentExpiresAt: r.assignment_expires_at,
           leadId: r.lead_id,
@@ -638,6 +639,8 @@ export class ColdCallsService {
             args.length +
             " OR cc.phone ILIKE $" +
             args.length +
+            " OR cc.project ILIKE $" +
+            args.length +
             ")",
         );
       }
@@ -678,7 +681,7 @@ export class ColdCallsService {
         ).rows[0].n;
       const items = (
         await c.query(
-          `SELECT cc.id,cc.name,cc.phone,cc.source,cc.owner_user_id AS "ownerId",u.name AS owner,cc.assignment_expires_at AS "assignmentExpiresAt",cc.lead_id AS "leadId",cc.pipeline_status AS "pipelineStatus",cc.version,cc.created_at AS "createdAt",cc.outcome,cc.last_called_at AS "lastCalledAt",cc.follow_up_at AS "followUpAt",(cc.follow_up_at<=now() AND cc.lead_id IS NULL) AS "callbackDue",l.owner_user_id AS "leadOwnerId",lc.notes AS "lastComment",lc.created_at AS "lastCommentAt",lc.actor AS "lastCommentBy" FROM tenant.cold_calls cc LEFT JOIN tenant.users u ON u.company_id=cc.company_id AND u.id=cc.owner_user_id LEFT JOIN tenant.leads l ON l.company_id=cc.company_id AND l.id=cc.lead_id
+          `SELECT cc.id,cc.name,cc.phone,cc.source,cc.project,cc.owner_user_id AS "ownerId",u.name AS owner,cc.assignment_expires_at AS "assignmentExpiresAt",cc.lead_id AS "leadId",cc.pipeline_status AS "pipelineStatus",cc.version,cc.created_at AS "createdAt",cc.outcome,cc.last_called_at AS "lastCalledAt",cc.follow_up_at AS "followUpAt",(cc.follow_up_at<=now() AND cc.lead_id IS NULL) AS "callbackDue",l.owner_user_id AS "leadOwnerId",lc.notes AS "lastComment",lc.created_at AS "lastCommentAt",lc.actor AS "lastCommentBy" FROM tenant.cold_calls cc LEFT JOIN tenant.users u ON u.company_id=cc.company_id AND u.id=cc.owner_user_id LEFT JOIN tenant.leads l ON l.company_id=cc.company_id AND l.id=cc.lead_id
            LEFT JOIN LATERAL (SELECT a.notes,a.created_at,au.name AS actor FROM tenant.cold_call_activities a LEFT JOIN tenant.users au ON au.company_id=a.company_id AND au.id=a.actor_id WHERE a.company_id=cc.company_id AND a.cold_call_id=cc.id AND a.notes<>'' ORDER BY a.created_at DESC,a.id DESC LIMIT 1) lc ON true
            WHERE ${sql} ORDER BY (cc.follow_up_at IS NOT NULL AND cc.lead_id IS NULL) DESC,cc.follow_up_at ASC NULLS LAST,cc.created_at DESC,cc.id LIMIT $${args.length + 1} OFFSET $${args.length + 2}`,
           [...args, q.limit, (q.page - 1) * q.limit],
@@ -722,6 +725,7 @@ export class ColdCallsService {
     const data = await parseColdFile(file, {
       nameColumn: b.nameColumn,
       phoneColumn: b.phoneColumn,
+      projectColumn: b.projectColumn,
     });
     return this.db.tenant(p.companyId!, async (c) => {
       if (!b.unassigned) await this.owner(c, p, b.ownerId ?? p.id);
@@ -748,6 +752,7 @@ export class ColdCallsService {
     const data = await parseColdFile(file, {
       nameColumn: b.nameColumn,
       phoneColumn: b.phoneColumn,
+      projectColumn: b.projectColumn,
     });
     return this.sales.write(
       p,
@@ -776,8 +781,8 @@ export class ColdCallsService {
           );
         for (const r of valid)
           await c.query(
-            "INSERT INTO tenant.cold_calls(company_id,name,phone,owner_user_id,created_by,source) VALUES($1,$2,$3,$4,$5,$6)",
-            [p.companyId, r.name, r.phone, owner, p.id, b.source ?? ""],
+            "INSERT INTO tenant.cold_calls(company_id,name,phone,owner_user_id,created_by,source,project) VALUES($1,$2,$3,$4,$5,$6,$7)",
+            [p.companyId, r.name, r.phone, owner, p.id, b.source ?? "", r.project],
           );
         const result = {
           imported: valid.length,

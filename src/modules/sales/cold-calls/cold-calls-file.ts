@@ -5,8 +5,18 @@ import { Readable } from "node:stream";
 import { createHash } from "node:crypto";
 import { normalizePhone } from "../leads/sales.service.js";
 export type ColdFile = { buffer: Buffer; originalname: string; size: number };
-export type ColdRow = { row: number; name: string; phone: string };
-export type ColdColumnMapping = { nameColumn: number; phoneColumn: number };
+export type ColdRow = {
+  row: number;
+  name: string;
+  phone: string;
+  project: string;
+};
+export type ColdColumnMapping = {
+  nameColumn: number;
+  phoneColumn: number;
+  /** Optional column with the project the contact asked about. */
+  projectColumn?: number;
+};
 export const MAX_ROWS = 2000;
 async function readColdSheet(file: ColdFile | undefined) {
   if (!file?.buffer?.length || file.buffer.length > 5 * 1024 * 1024)
@@ -117,6 +127,18 @@ export async function parseColdFile(
     throw new BadRequestException(
       "Choose two different columns for the name and the phone number",
     );
+  const pc = mapping.projectColumn;
+  if (
+    pc !== undefined &&
+    (!Number.isInteger(pc) ||
+      pc < 1 ||
+      pc > sheet.columnCount ||
+      pc === mapping.nameColumn ||
+      pc === mapping.phoneColumn)
+  )
+    throw new BadRequestException(
+      "Choose a project column different from the name and phone columns",
+    );
   const rows: ColdRow[] = [],
     errors: { row: number; reason: string }[] = [];
   let empty = 0;
@@ -162,7 +184,10 @@ export async function parseColdFile(
         continue;
       }
       seen.add(phone);
-      rows.push({ row: i, name: n.trim(), phone });
+      const project = pc
+        ? cellText(row.getCell(pc).value).replace(/\s+/g, " ").slice(0, 160)
+        : "";
+      rows.push({ row: i, name: n.trim(), phone, project });
     } catch {
       errors.push({
         row: i,
