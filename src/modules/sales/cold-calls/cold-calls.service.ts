@@ -1,3 +1,7 @@
+import {
+  teamOwnerWhere,
+  filterTeams,
+} from "../../../common/auth/team-filter.js";
 import { canSee, visibleUsers } from "../../../common/auth/visibility.js";
 import {
   Injectable,
@@ -176,6 +180,13 @@ export class ColdCallsService {
               )
             ).rows
           : [],
+        // Teams for the list filter; a team leader sees their own team.
+        filterTeams:
+          p.scope === "company"
+            ? await filterTeams(c, p)
+            : p.scope === "team" || team
+              ? await filterTeams(c, p, team ? [p.id] : [])
+              : [],
         // Open, unassigned contacts per source: what a distribution would hand out.
         distributable: this.isManager(p)
           ? (
@@ -547,7 +558,15 @@ export class ColdCallsService {
                (SELECT coalesce(jsonb_agg(jsonb_build_object('ownerId',x.owner_user_id,'ownerName',u.name,'assigned',x.n) ORDER BY u.name),'[]'::jsonb)
                   FROM (SELECT owner_user_id,count(*)::int AS n FROM given GROUP BY owner_user_id) x
                   JOIN tenant.users u ON u.company_id=$1 AND u.id=x.owner_user_id) AS "perOwner"`,
-            [p.companyId, b.source, owners, days, p.id, teamName, b.count ?? null],
+            [
+              p.companyId,
+              b.source,
+              owners,
+              days,
+              p.id,
+              teamName,
+              b.count ?? null,
+            ],
           )
         ).rows[0];
         const ownerId = owners.length === 1 ? owners[0] : null;
@@ -633,6 +652,8 @@ export class ColdCallsService {
         args.push(q.ownerId);
         base.push("cc.owner_user_id=$" + args.length);
       }
+      if (q.teamId)
+        base.push(teamOwnerWhere(args, q.teamId, "cc.owner_user_id"));
       if (q.assignment) base.push("cc.owner_user_id IS NULL");
       const baseSql = base.join(" AND ");
       const summary = (
@@ -796,7 +817,15 @@ export class ColdCallsService {
         for (const r of valid)
           await c.query(
             "INSERT INTO tenant.cold_calls(company_id,name,phone,owner_user_id,created_by,source,project) VALUES($1,$2,$3,$4,$5,$6,$7)",
-            [p.companyId, r.name, r.phone, owner, p.id, b.source ?? "", r.project],
+            [
+              p.companyId,
+              r.name,
+              r.phone,
+              owner,
+              p.id,
+              b.source ?? "",
+              r.project,
+            ],
           );
         const result = {
           imported: valid.length,

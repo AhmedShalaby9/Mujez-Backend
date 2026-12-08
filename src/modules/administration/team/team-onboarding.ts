@@ -11,8 +11,8 @@ const DEPARTMENT_NAMES: Record<string, string> = {
 /** Every invited company user already gets an `hr_employees` row from the
  * `company_account_hr_profile` DB trigger, regardless of whether the company
  * has the HR module on -- that directory entry is unconditional. This just
- * sets its department, and, only when HR and Finance are both on and Finance
- * is configured, its starting salary. Best-effort throughout: a race, a
+ * sets its department, and, only when HR and Finance are both on, its
+ * starting salary. Best-effort throughout: a race, a
  * missing employee row, or anything else here never blocks the invite. */
 export async function applyInviteDetails(
   db: DatabaseService,
@@ -64,17 +64,9 @@ export async function applyInviteDetails(
         "UPDATE tenant.hr_employees SET department_id=$3,version=version+1,updated_at=now() WHERE company_id=$1 AND id=$2",
         [p.companyId, employee.id, dept.id],
       );
-      if (
-        salaryMinor &&
-        company?.hr_enabled &&
-        company?.finance_enabled &&
-        (
-          await c.query(
-            "SELECT 1 FROM tenant.fin_settings WHERE company_id=$1",
-            [p.companyId],
-          )
-        ).rowCount
-      )
+      // Finance does not need to be set up yet: the salary profile is used
+      // once payroll runs.
+      if (salaryMinor && company?.hr_enabled && company?.finance_enabled)
         await c.query(
           `INSERT INTO tenant.fin_salary_profiles(company_id,employee_id,base_minor) VALUES($1,$2,$3)
            ON CONFLICT (company_id,employee_id) DO UPDATE SET base_minor=excluded.base_minor,version=tenant.fin_salary_profiles.version+1`,
