@@ -45,7 +45,7 @@ export class ColdQuery {
   @ApiPropertyOptional()
   source?: string;
   @IsOptional()
-  @IsIn(["pending", "open", "closed", "converted", "all"])
+  @IsIn(["pending", "open", "closed", "converted", "pipeline", "all"])
   @ApiPropertyOptional()
   status?: string;
   @Type(() => Number)

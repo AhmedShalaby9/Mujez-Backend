@@ -207,6 +207,21 @@ test("pipeline-status places a cold call on the board as a brokerage stage, with
     409,
   );
   assert.equal((await h.get("leads")).body.total, 0);
+  // The "On pipeline" filter lists exactly the marked contacts.
+  const onBoard = (await h.get("cold-calls?status=pipeline")).body;
+  assert.deepEqual(
+    onBoard.items.map((x) => [x.id, x.pipelineStatus]),
+    [[rows[0].id, "hot_case"]],
+  );
+  // Reports show where cold calls stand and how many reached the pipeline.
+  const cold = (await h.get("reports")).body.coldCalls;
+  assert.equal(cold.onPipeline, 1);
+  assert.deepEqual(cold.pipeline, [{ status: "hot_case", count: 1 }]);
+  assert.equal(cold.movedToPipeline, 1);
+  assert.equal(
+    cold.total,
+    cold.notCalled + cold.inProgress + cold.onPipeline + cold.closed,
+  );
 });
 test("audit failure rolls back imports and pipeline-status moves; duplicate CRM contacts are skipped", async () => {
   h.state.failAudit = true;
