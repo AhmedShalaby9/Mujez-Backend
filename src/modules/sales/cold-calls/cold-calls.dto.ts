@@ -87,6 +87,14 @@ export class ColdImport extends SalesRequest {
     description: "1-based index of the column with the phone number",
   })
   phoneColumn!: number;
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @ApiPropertyOptional({
+    description: "1-based index of an optional column with the project",
+  })
+  projectColumn?: number;
 }
 export class ColdPreview {
   @IsOptional()
@@ -106,6 +114,14 @@ export class ColdPreview {
     description: "1-based index of the column with the phone number",
   })
   phoneColumn!: number;
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @ApiPropertyOptional({
+    description: "1-based index of an optional column with the project",
+  })
+  projectColumn?: number;
 }
 /** Moves a cold call onto (or along) the Pipeline board as a given
  * brokerage stage -- it never becomes a tenant.leads row. */
