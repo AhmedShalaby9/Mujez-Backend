@@ -6,13 +6,14 @@ import {
   ConflictException,
   NotFoundException,
 } from "@nestjs/common";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import type { Principal } from "../../../common/auth/access.js";
 import { DatabaseService } from "../../../infrastructure/database/database.service.js";
 import { SalesService } from "../../sales/leads/sales.service.js";
 import { recordTenantEvent } from "../../../infrastructure/outbox/domain-events.js";
 import { taskDate } from "../../sales/tasks/tasks.service.js";
+import { r2Storage } from "../../../infrastructure/storage/r2.storage.js";
 import type {
   DocumentUpload,
   DocumentQuery,
@@ -308,16 +309,23 @@ export class DocumentsService {
           used + BigInt(f.size) > BigInt(policy.storage_limit) * 1073741824n
         )
           throw new ConflictException("Company storage limit reached");
+        const id = randomUUID();
+        const storageKey = r2Storage.enabled
+          ? `companies/${p.companyId}/documents/${id}`
+          : null;
+        if (storageKey) await r2Storage.put(storageKey, file!.buffer, f.mime);
         const row = (
           await c.query(
-            "INSERT INTO tenant.documents(company_id,kind,title,file_name,mime_type,content,sha256,size_bytes,lead_id,contract_id,uploaded_by,expires_date) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id",
+            "INSERT INTO tenant.documents(id,company_id,kind,title,file_name,mime_type,content,storage_key,sha256,size_bytes,lead_id,contract_id,uploaded_by,expires_date) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id",
             [
+              id,
               p.companyId,
               b.kind,
               b.title,
               f.name,
               f.mime,
-              file!.buffer,
+              storageKey ? null : file!.buffer,
+              storageKey,
               f.sha256,
               f.size,
               leadId,
@@ -352,14 +360,19 @@ export class DocumentsService {
       const d = await this.row(c, p, id);
       const file = (
         await c.query(
-          "SELECT content FROM tenant.documents WHERE company_id=$1 AND id=$2",
+          "SELECT content,storage_key FROM tenant.documents WHERE company_id=$1 AND id=$2",
           [p.companyId, id],
         )
       ).rows[0];
+      const content = file.storage_key
+        ? await r2Storage.get(file.storage_key)
+        : file.content && Buffer.from(file.content);
+      if (!content)
+        throw new NotFoundException("Document object is unavailable");
       return {
         name: d.file_name,
         mime: d.mime_type,
-        content: Buffer.from(file.content),
+        content,
       };
     });
   }
