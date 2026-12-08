@@ -113,6 +113,8 @@ export class SalesQuery {
   budgetMaxMinor?: string;
   @IsOptional() @IsIn(["res", "com"]) @ApiPropertyOptional() segment?: string;
   @IsOptional() @IsUUID() @ApiPropertyOptional() ownerId?: string;
+  /** Leads owned by a sales team's members or its leader. */
+  @IsOptional() @IsUUID() @ApiPropertyOptional() teamId?: string;
   /** Only leads with no owner yet (the owner's assignment queue). */
   @IsOptional()
   @IsIn(["true"])
