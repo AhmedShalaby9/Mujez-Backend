@@ -155,7 +155,57 @@ export class CompanyReportsService {
               args,
             )
           ).rows[0].amount;
+    // Brokerage cold calls: where every contact stands now, and the calls
+    // logged in the period by outcome. A contact marked as potential stays a
+    // cold call and sits on the pipeline under its lead status.
+    const coldCalls = brokerage
+      ? await (async () => {
+          const now = (
+            await c.query(
+              `SELECT count(*)::int AS total,
+                count(*) FILTER(WHERE cc.pipeline_status IS NOT NULL)::int AS on_pipeline,
+                count(*) FILTER(WHERE cc.pipeline_status IS NULL AND cc.lead_id IS NULL AND coalesce(cc.outcome,'') IN ('not_interested','wrong_number'))::int AS closed,
+                count(*) FILTER(WHERE cc.pipeline_status IS NULL AND cc.lead_id IS NULL AND cc.outcome IS NULL)::int AS not_called,
+                count(*) FILTER(WHERE cc.pipeline_status IS NULL AND cc.lead_id IS NULL AND cc.outcome IS NOT NULL AND cc.outcome NOT IN ('not_interested','wrong_number'))::int AS in_progress,
+                count(*) FILTER(WHERE cc.owner_user_id IS NULL AND cc.pipeline_status IS NULL AND cc.lead_id IS NULL)::int AS unassigned
+               FROM tenant.cold_calls cc WHERE cc.company_id=$1`,
+              [companyId],
+            )
+          ).rows[0];
+          const pipeline = (
+            await c.query(
+              "SELECT cc.pipeline_status AS status,count(*)::int AS n FROM tenant.cold_calls cc WHERE cc.company_id=$1 AND cc.pipeline_status IS NOT NULL GROUP BY cc.pipeline_status ORDER BY count(*) DESC,cc.pipeline_status",
+              [companyId],
+            )
+          ).rows;
+          const outcomes = (
+            await c.query(
+              "SELECT a.outcome,count(*)::int AS n FROM tenant.cold_call_activities a WHERE a.company_id=$1 AND a.kind='call' AND a.outcome IS NOT NULL AND a.created_at>=($2::date::timestamp AT TIME ZONE 'Africa/Cairo') AND a.created_at<(($3::date+1)::timestamp AT TIME ZONE 'Africa/Cairo') GROUP BY a.outcome ORDER BY count(*) DESC,a.outcome",
+              [companyId, from, clock.today],
+            )
+          ).rows;
+          const marked = (
+            await c.query(
+              "SELECT count(*)::int AS n FROM tenant.cold_call_activities a WHERE a.company_id=$1 AND a.kind='pipeline_status' AND coalesce(a.details->>'from','')='' AND a.created_at>=($2::date::timestamp AT TIME ZONE 'Africa/Cairo') AND a.created_at<(($3::date+1)::timestamp AT TIME ZONE 'Africa/Cairo')",
+              [companyId, from, clock.today],
+            )
+          ).rows[0].n;
+          return {
+            total: now.total,
+            notCalled: now.not_called,
+            inProgress: now.in_progress,
+            onPipeline: now.on_pipeline,
+            closed: now.closed,
+            unassigned: now.unassigned,
+            pipeline: pipeline.map((r) => ({ status: r.status, count: r.n })),
+            callsLogged: outcomes.reduce((a, r) => a + r.n, 0),
+            movedToPipeline: marked,
+            outcomes: outcomes.map((r) => ({ outcome: r.outcome, count: r.n })),
+          };
+        })()
+      : null;
     return {
+      coldCalls,
       asOf: new Date(clock.at).toISOString(),
       today: clock.today,
       from,

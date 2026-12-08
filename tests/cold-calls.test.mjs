@@ -207,6 +207,21 @@ test("pipeline-status places a cold call on the board as a brokerage stage, with
     409,
   );
   assert.equal((await h.get("leads")).body.total, 0);
+  // The "On pipeline" filter lists exactly the marked contacts.
+  const onBoard = (await h.get("cold-calls?status=pipeline")).body;
+  assert.deepEqual(
+    onBoard.items.map((x) => [x.id, x.pipelineStatus]),
+    [[rows[0].id, "hot_case"]],
+  );
+  // Reports show where cold calls stand and how many reached the pipeline.
+  const cold = (await h.get("reports")).body.coldCalls;
+  assert.equal(cold.onPipeline, 1);
+  assert.deepEqual(cold.pipeline, [{ status: "hot_case", count: 1 }]);
+  assert.equal(cold.movedToPipeline, 1);
+  assert.equal(
+    cold.total,
+    cold.notCalled + cold.inProgress + cold.onPipeline + cold.closed,
+  );
 });
 test("audit failure rolls back imports and pipeline-status moves; duplicate CRM contacts are skipped", async () => {
   h.state.failAudit = true;
@@ -332,4 +347,36 @@ test("the source typed at upload is saved on each contact, listed and filterable
   // Another company never sees these sources.
   h.state.principal = other;
   assert.deepEqual((await h.get("cold-calls/options")).body.sources, []);
+});
+test("an optional project column is saved on each contact, listed, searchable and shown in history", async () => {
+  const list = async (query = "") =>
+    (await h.get("cold-calls?status=all&limit=100" + query)).body.items;
+  const raw =
+    "name,phone,project\nProject One,01099991001,  Mountain   View \nProject None,01099991002,\n";
+  const preview = (await upload("preview", raw, { projectColumn: 3 })).body;
+  assert.equal(preview.sample[0].project, "Mountain View");
+  await upload("import", raw, { requestId: randomUUID(), projectColumn: 3 });
+  await upload("import", "name,phone\nNo Project Column,01099991003\n", {
+    requestId: randomUUID(),
+  });
+  for (const bad of [1, 2, 9])
+    await upload(
+      "import",
+      raw,
+      { requestId: randomUUID(), projectColumn: bad },
+      400,
+    );
+  const all = await list();
+  const one = all.find((r) => r.name === "Project One");
+  assert.equal(one.project, "Mountain View");
+  assert.equal(all.find((r) => r.name === "Project None").project, "");
+  assert.equal(all.find((r) => r.name === "No Project Column").project, "");
+  assert.deepEqual(
+    (await list("&q=" + encodeURIComponent("mountain"))).map((r) => r.name),
+    ["Project One"],
+  );
+  assert.equal(
+    (await h.get(`cold-calls/${one.id}/history`)).body.item.project,
+    "Mountain View",
+  );
 });

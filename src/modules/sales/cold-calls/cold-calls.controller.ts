@@ -148,6 +148,7 @@ export class ColdCallsController {
         ownerId: { type: "string", format: "uuid" },
         nameColumn: { type: "integer", minimum: 1 },
         phoneColumn: { type: "integer", minimum: 1 },
+        projectColumn: { type: "integer", minimum: 1 },
       },
     },
   })
@@ -158,7 +159,7 @@ export class ColdCallsController {
       limits: {
         fileSize: 5 * 1024 * 1024,
         files: 1,
-        fields: 4,
+        fields: 5,
         fieldSize: 100,
       },
     }),
@@ -181,6 +182,7 @@ export class ColdCallsController {
         requestId: { type: "string", format: "uuid" },
         nameColumn: { type: "integer", minimum: 1 },
         phoneColumn: { type: "integer", minimum: 1 },
+        projectColumn: { type: "integer", minimum: 1 },
       },
     },
   })
@@ -191,7 +193,7 @@ export class ColdCallsController {
       limits: {
         fileSize: 5 * 1024 * 1024,
         files: 1,
-        fields: 6,
+        fields: 7,
         // 120 characters of Arabic source take up to 480 bytes.
         fieldSize: 600,
       },

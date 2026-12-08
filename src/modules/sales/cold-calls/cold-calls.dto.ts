@@ -45,7 +45,7 @@ export class ColdQuery {
   @ApiPropertyOptional()
   source?: string;
   @IsOptional()
-  @IsIn(["pending", "open", "closed", "converted", "all"])
+  @IsIn(["pending", "open", "closed", "converted", "pipeline", "all"])
   @ApiPropertyOptional()
   status?: string;
   @Type(() => Number)
@@ -87,6 +87,14 @@ export class ColdImport extends SalesRequest {
     description: "1-based index of the column with the phone number",
   })
   phoneColumn!: number;
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @ApiPropertyOptional({
+    description: "1-based index of an optional column with the project",
+  })
+  projectColumn?: number;
 }
 export class ColdPreview {
   @IsOptional()
@@ -106,6 +114,14 @@ export class ColdPreview {
     description: "1-based index of the column with the phone number",
   })
   phoneColumn!: number;
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @ApiPropertyOptional({
+    description: "1-based index of an optional column with the project",
+  })
+  projectColumn?: number;
 }
 /** Moves a cold call onto (or along) the Pipeline board as a given
  * brokerage stage -- it never becomes a tenant.leads row. */
@@ -170,8 +186,18 @@ export class ColdDistribution extends SalesRequest {
   @IsOptional() @IsUUID() @ApiPropertyOptional() ownerId?: string;
   @IsOptional()
   @IsUUID()
-  @ApiPropertyOptional({ description: "Hands the contacts to the team leader" })
+  @ApiPropertyOptional({ description: "Hands the contacts to a team" })
   teamId?: string;
+  /** For a team: `leader` gives everything to the team leader, `members`
+   * splits the contacts evenly at random among the members without the leader,
+   * `all` splits them among the members and the leader. */
+  @IsOptional()
+  @IsIn(["leader", "members", "all"])
+  @ApiPropertyOptional({
+    enum: ["leader", "members", "all"],
+    default: "leader",
+  })
+  split?: "leader" | "members" | "all";
   @IsOptional()
   @IsInt()
   @Min(1)

@@ -245,6 +245,7 @@ export class ColdCallsService {
           name: r.name,
           phone: r.phone,
           source: r.source,
+          project: r.project,
           ownerId: r.owner_user_id,
           assignmentExpiresAt: r.assignment_expires_at,
           leadId: r.lead_id,
@@ -453,7 +454,8 @@ export class ColdCallsService {
     );
   }
   /** Hands every open, unassigned contact of a source to one salesperson, or to
-   * a team's leader, for a number of days. */
+   * a team for a number of days: all to its leader, or split evenly at random
+   * among its members (with or without the leader). */
   async distribute(p: Principal, b: ColdDistribution) {
     if (!this.isManager(p))
       throw new ForbiddenException(
@@ -461,7 +463,10 @@ export class ColdCallsService {
       );
     if (!!b.ownerId === !!b.teamId)
       throw new BadRequestException("Choose a salesperson or a team");
+    if (b.split && !b.teamId)
+      throw new BadRequestException("Splitting applies to a team only");
     const days = b.days ?? 1;
+    const split = b.split ?? "leader";
     return this.sales.write(
       p,
       "leads.manage",
@@ -469,7 +474,7 @@ export class ColdCallsService {
       b,
       async (c) => {
         await releaseExpiredColdCalls(c, p.companyId!);
-        let ownerId = b.ownerId,
+        let owners: string[] = [b.ownerId!],
           teamName: string | null = null;
         if (b.teamId) {
           const team = (
@@ -478,28 +483,61 @@ export class ColdCallsService {
               [p.companyId, b.teamId],
             )
           ).rows[0];
-          if (!team?.lead_user_id)
-            throw new BadRequestException("Choose a team with a team leader");
-          ownerId = team.lead_user_id;
+          if (!team) throw new BadRequestException("Choose a team");
           teamName = team.name;
+          if (split === "leader") {
+            if (!team.lead_user_id)
+              throw new BadRequestException("Choose a team with a team leader");
+            owners = [team.lead_user_id];
+          } else {
+            const members = (
+              await c.query(
+                "SELECT id FROM tenant.users WHERE company_id=$1 AND team_id=$2 AND deleted_at IS NULL",
+                [p.companyId, b.teamId],
+              )
+            ).rows.map((r) => r.id as string);
+            const allowed = new Set(
+              (await this.allowedOwners(c, p)).map((x) => x.id as string),
+            );
+            const pool = new Set(members);
+            if (split === "members") pool.delete(team.lead_user_id);
+            else if (team.lead_user_id) pool.add(team.lead_user_id);
+            owners = [...pool].filter((id) => allowed.has(id));
+            if (!owners.length)
+              throw new BadRequestException(
+                split === "members"
+                  ? "This team has no active members besides its leader"
+                  : "This team has no active members",
+              );
+          }
         }
-        await this.owner(c, p, ownerId!);
+        for (const id of owners) await this.owner(c, p, id);
+        // Contacts are shuffled and dealt in turn, so each person gets an
+        // even share; who gets the leftover ones is random too.
         const result = (
           await c.query(
-            `WITH picked AS (
+            `WITH locked AS (
                SELECT cc.id FROM tenant.cold_calls cc WHERE cc.company_id=$1 AND cc.source=$2 AND ${DISTRIBUTABLE} FOR UPDATE
+             ), dealt AS (
+               SELECT l.id,o.owner_id FROM (SELECT id,row_number() OVER (ORDER BY random()) AS n FROM locked) l
+               JOIN (SELECT owner_id,row_number() OVER (ORDER BY random()) AS n FROM unnest($3::uuid[]) AS owner_id) o
+                 ON o.n = ((l.n-1) % cardinality($3::uuid[])) + 1
              ), given AS (
-               UPDATE tenant.cold_calls cc SET owner_user_id=$3,assignment_expires_at=now()+make_interval(days=>$4),version=cc.version+1,updated_at=now()
-               FROM picked WHERE cc.company_id=$1 AND cc.id=picked.id RETURNING cc.id,cc.assignment_expires_at
+               UPDATE tenant.cold_calls cc SET owner_user_id=d.owner_id,assignment_expires_at=now()+make_interval(days=>$4),version=cc.version+1,updated_at=now()
+               FROM dealt d WHERE cc.company_id=$1 AND cc.id=d.id RETURNING cc.id,cc.owner_user_id,cc.assignment_expires_at
              ), logged AS (
                INSERT INTO tenant.cold_call_activities(company_id,cold_call_id,actor_id,kind,details)
-               SELECT $1,g.id,$5,'assigned',jsonb_build_object('distribution',true,'ownerId',$3::uuid,'ownerName',(SELECT name FROM tenant.users WHERE company_id=$1 AND id=$3),'teamName',$6::text,'days',$4::int,'expiresAt',g.assignment_expires_at)
+               SELECT $1,g.id,$5,'assigned',jsonb_build_object('distribution',true,'ownerId',g.owner_user_id,'ownerName',(SELECT name FROM tenant.users WHERE company_id=$1 AND id=g.owner_user_id),'teamName',$6::text,'days',$4::int,'expiresAt',g.assignment_expires_at)
                FROM given g RETURNING 1
              )
-             SELECT (SELECT count(*)::int FROM logged) AS assigned,(SELECT max(assignment_expires_at) FROM given) AS "expiresAt"`,
-            [p.companyId, b.source, ownerId, days, p.id, teamName],
+             SELECT (SELECT count(*)::int FROM logged) AS assigned,(SELECT max(assignment_expires_at) FROM given) AS "expiresAt",
+               (SELECT coalesce(jsonb_agg(jsonb_build_object('ownerId',x.owner_user_id,'ownerName',u.name,'assigned',x.n) ORDER BY u.name),'[]'::jsonb)
+                  FROM (SELECT owner_user_id,count(*)::int AS n FROM given GROUP BY owner_user_id) x
+                  JOIN tenant.users u ON u.company_id=$1 AND u.id=x.owner_user_id) AS "perOwner"`,
+            [p.companyId, b.source, owners, days, p.id, teamName],
           )
         ).rows[0];
+        const ownerId = owners.length === 1 ? owners[0] : null;
         if (!result.assigned)
           throw new ConflictException(
             "This source has no unassigned contacts left to distribute",
@@ -514,12 +552,18 @@ export class ColdCallsService {
             source: b.source,
             ownerId,
             teamId: b.teamId ?? null,
+            split: b.teamId ? split : null,
             days,
             assigned: result.assigned,
+            perOwner: result.perOwner,
           },
           payload: { assigned: result.assigned },
         });
-        return { assigned: result.assigned, expiresAt: result.expiresAt };
+        return {
+          assigned: result.assigned,
+          expiresAt: result.expiresAt,
+          perOwner: result.perOwner,
+        };
       },
     );
   }
@@ -595,6 +639,8 @@ export class ColdCallsService {
             args.length +
             " OR cc.phone ILIKE $" +
             args.length +
+            " OR cc.project ILIKE $" +
+            args.length +
             ")",
         );
       }
@@ -602,11 +648,13 @@ export class ColdCallsService {
         where.push(
           q.status === "converted"
             ? "cc.lead_id IS NOT NULL"
-            : q.status === "closed"
-              ? "cc.lead_id IS NULL AND cc.outcome IN ('not_interested','wrong_number')"
-              : q.status === "open"
-                ? "cc.lead_id IS NULL AND coalesce(cc.outcome,'') NOT IN ('not_interested','wrong_number')"
-                : "cc.lead_id IS NULL",
+            : q.status === "pipeline"
+              ? "cc.pipeline_status IS NOT NULL"
+              : q.status === "closed"
+                ? "cc.lead_id IS NULL AND cc.outcome IN ('not_interested','wrong_number')"
+                : q.status === "open"
+                  ? "cc.lead_id IS NULL AND coalesce(cc.outcome,'') NOT IN ('not_interested','wrong_number')"
+                  : "cc.lead_id IS NULL",
         );
       if (q.outcome) {
         args.push(q.outcome);
@@ -633,7 +681,7 @@ export class ColdCallsService {
         ).rows[0].n;
       const items = (
         await c.query(
-          `SELECT cc.id,cc.name,cc.phone,cc.source,cc.owner_user_id AS "ownerId",u.name AS owner,cc.assignment_expires_at AS "assignmentExpiresAt",cc.lead_id AS "leadId",cc.pipeline_status AS "pipelineStatus",cc.version,cc.created_at AS "createdAt",cc.outcome,cc.last_called_at AS "lastCalledAt",cc.follow_up_at AS "followUpAt",(cc.follow_up_at<=now() AND cc.lead_id IS NULL) AS "callbackDue",l.owner_user_id AS "leadOwnerId",lc.notes AS "lastComment",lc.created_at AS "lastCommentAt",lc.actor AS "lastCommentBy" FROM tenant.cold_calls cc LEFT JOIN tenant.users u ON u.company_id=cc.company_id AND u.id=cc.owner_user_id LEFT JOIN tenant.leads l ON l.company_id=cc.company_id AND l.id=cc.lead_id
+          `SELECT cc.id,cc.name,cc.phone,cc.source,cc.project,cc.owner_user_id AS "ownerId",u.name AS owner,cc.assignment_expires_at AS "assignmentExpiresAt",cc.lead_id AS "leadId",cc.pipeline_status AS "pipelineStatus",cc.version,cc.created_at AS "createdAt",cc.outcome,cc.last_called_at AS "lastCalledAt",cc.follow_up_at AS "followUpAt",(cc.follow_up_at<=now() AND cc.lead_id IS NULL) AS "callbackDue",l.owner_user_id AS "leadOwnerId",lc.notes AS "lastComment",lc.created_at AS "lastCommentAt",lc.actor AS "lastCommentBy" FROM tenant.cold_calls cc LEFT JOIN tenant.users u ON u.company_id=cc.company_id AND u.id=cc.owner_user_id LEFT JOIN tenant.leads l ON l.company_id=cc.company_id AND l.id=cc.lead_id
            LEFT JOIN LATERAL (SELECT a.notes,a.created_at,au.name AS actor FROM tenant.cold_call_activities a LEFT JOIN tenant.users au ON au.company_id=a.company_id AND au.id=a.actor_id WHERE a.company_id=cc.company_id AND a.cold_call_id=cc.id AND a.notes<>'' ORDER BY a.created_at DESC,a.id DESC LIMIT 1) lc ON true
            WHERE ${sql} ORDER BY (cc.follow_up_at IS NOT NULL AND cc.lead_id IS NULL) DESC,cc.follow_up_at ASC NULLS LAST,cc.created_at DESC,cc.id LIMIT $${args.length + 1} OFFSET $${args.length + 2}`,
           [...args, q.limit, (q.page - 1) * q.limit],
@@ -677,6 +725,7 @@ export class ColdCallsService {
     const data = await parseColdFile(file, {
       nameColumn: b.nameColumn,
       phoneColumn: b.phoneColumn,
+      projectColumn: b.projectColumn,
     });
     return this.db.tenant(p.companyId!, async (c) => {
       if (!b.unassigned) await this.owner(c, p, b.ownerId ?? p.id);
@@ -703,6 +752,7 @@ export class ColdCallsService {
     const data = await parseColdFile(file, {
       nameColumn: b.nameColumn,
       phoneColumn: b.phoneColumn,
+      projectColumn: b.projectColumn,
     });
     return this.sales.write(
       p,
@@ -731,8 +781,8 @@ export class ColdCallsService {
           );
         for (const r of valid)
           await c.query(
-            "INSERT INTO tenant.cold_calls(company_id,name,phone,owner_user_id,created_by,source) VALUES($1,$2,$3,$4,$5,$6)",
-            [p.companyId, r.name, r.phone, owner, p.id, b.source ?? ""],
+            "INSERT INTO tenant.cold_calls(company_id,name,phone,owner_user_id,created_by,source,project) VALUES($1,$2,$3,$4,$5,$6,$7)",
+            [p.companyId, r.name, r.phone, owner, p.id, b.source ?? "", r.project],
           );
         const result = {
           imported: valid.length,
