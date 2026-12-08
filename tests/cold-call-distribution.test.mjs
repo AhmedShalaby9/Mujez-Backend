@@ -348,3 +348,42 @@ test("a team's contacts can be split evenly at random among its members, with or
     owners.has(leader.id) && owners.has(advisor.id) && owners.has(senior.id),
   );
 });
+test("a distribution can hand out only part of a source, oldest uploads first, and the rest stays for later", async () => {
+  await upload("Partial", 10, { unassigned: "true" });
+  // An older upload of the same source goes out before the newer one.
+  await upload("Partial", 3, { unassigned: "true" });
+  await h.db.query(
+    "UPDATE tenant.cold_calls SET created_at=now()-interval '1 day' WHERE source='Partial' AND phone IN (SELECT phone FROM tenant.cold_calls WHERE source='Partial' ORDER BY phone DESC LIMIT 3)",
+  );
+  await h.post(
+    "cold-calls/distribute",
+    b({ source: "Partial", teamId: team.id, split: "all", count: 14 }),
+    400,
+  );
+  await h.post(
+    "cold-calls/distribute",
+    b({ source: "Partial", ownerId: solo.id, count: 0 }),
+    400,
+  );
+  const done = (
+    await h.post(
+      "cold-calls/distribute",
+      b({ source: "Partial", teamId: team.id, split: "all", count: 9 }),
+    )
+  ).body;
+  assert.equal(done.assigned, 9);
+  const rows = await bySource("Partial");
+  assert.equal(rows.filter((r) => r.ownerId).length, 9);
+  assert.ok(rows.slice(-3).every((r) => r.ownerId), "older upload first");
+  const available = (await h.get("cold-calls/options")).body.distributable.find(
+    (s) => s.source === "Partial",
+  ).available;
+  assert.equal(available, 4);
+  const rest = (
+    await h.post(
+      "cold-calls/distribute",
+      b({ source: "Partial", ownerId: solo.id }),
+    )
+  ).body;
+  assert.equal(rest.assigned, 4);
+});
