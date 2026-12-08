@@ -25,7 +25,11 @@ def validate(candidate, current):
     for key in ('DATABASE_URL', 'PLATFORM_DATABASE_URL', 'REDIS_URL'):
         if not current.get(key) or candidate.get(key) != current[key]:
             raise ValueError(f'{key} changed; infrastructure/credential rotation requires a separate coordinated operation')
-    allowed = set(current) | {'GEMINI_API_KEY', 'GEMINI_TRANSCRIBE_MODEL'}
+    allowed = set(current) | {
+        'GEMINI_API_KEY', 'GEMINI_TRANSCRIBE_MODEL',
+        'R2_ENDPOINT', 'R2_BUCKET', 'R2_PUBLIC_BASE_URL',
+        'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY',
+    }
     if set(candidate) - allowed:
         raise ValueError('Unknown environment keys; update the deployment validator for new application settings')
 
