@@ -12,11 +12,15 @@ import sys
 
 path = Path(sys.argv[1])
 source = path.read_text()
-marker = 'server_name api-stg.mujez.net;\n    client_max_body_size 6m;'
-updated = 'server_name api-stg.mujez.net;\n    client_max_body_size 15m;'
-if marker in source:
-    path.write_text(source.replace(marker, updated, 1))
-elif updated not in source:
+# Profile photos go up to 20 MB, so the API accepts request bodies up to 25 MB.
+prefix = 'server_name api-stg.mujez.net;\n    client_max_body_size '
+updated = prefix + '25m;'
+for old in ('6m;', '15m;'):
+    if prefix + old in source:
+        source = source.replace(prefix + old, updated, 1)
+        path.write_text(source)
+        break
+if updated not in source:
     raise SystemExit('Unexpected staging API Nginx configuration; no change applied')
 PY
 
