@@ -35,6 +35,13 @@ const schema = z.object({
     .min(1)
     .max(100)
     .default("gemini-3.5-transcribe"),
+  R2_ENDPOINT: z.string().url().optional(),
+  R2_BUCKET: z.string().min(1).optional(),
+  R2_PUBLIC_BASE_URL: z.string().url().optional(),
+  R2_ACCESS_KEY_ID: z.string().min(1).optional(),
+  R2_SECRET_ACCESS_KEY: z.string().min(1).optional(),
+  /** Firebase service-account JSON for push notifications; push is off without it. */
+  FIREBASE_SERVICE_ACCOUNT_FILE: z.string().min(1).optional(),
 });
 export type Environment = z.infer<typeof schema>;
 export function parseEnvironment(input: NodeJS.ProcessEnv): Environment {

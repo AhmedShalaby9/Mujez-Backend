@@ -11,11 +11,12 @@ import {
   ConflictException,
 } from "@nestjs/common";
 import type { PoolClient } from "pg";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { DatabaseService } from "../../infrastructure/database/database.service.js";
 import { SalesService, normalizePhone } from "../sales/leads/sales.service.js";
 import { recordTenantEvent } from "../../infrastructure/outbox/domain-events.js";
+import { r2Storage } from "../../infrastructure/storage/r2.storage.js";
 import type { Principal } from "../../common/auth/access.js";
 import type { OfficeWrite } from "./office.dto.js";
 import {
@@ -618,12 +619,10 @@ export class OfficeService {
         ...x.needs,
         saleBudgetFromMinor:
           x.needs.saleBudgetFromMinor ?? x.needs.saleBudgetMinor,
-        saleBudgetToMinor:
-          x.needs.saleBudgetToMinor ?? x.needs.saleBudgetMinor,
+        saleBudgetToMinor: x.needs.saleBudgetToMinor ?? x.needs.saleBudgetMinor,
         rentBudgetFromMinor:
           x.needs.rentBudgetFromMinor ?? x.needs.rentBudgetMinor,
-        rentBudgetToMinor:
-          x.needs.rentBudgetToMinor ?? x.needs.rentBudgetMinor,
+        rentBudgetToMinor: x.needs.rentBudgetToMinor ?? x.needs.rentBudgetMinor,
         projectIds: await this.clientProjects(
           c,
           p,
@@ -1416,8 +1415,7 @@ export class OfficeService {
             "Purpose differs from the saved client needs",
           );
         const prefix = purpose === "rent" ? "rentBudget" : "saleBudget";
-        const from =
-          n[prefix + "FromMinor"] ?? n[prefix + "Minor"] ?? null;
+        const from = n[prefix + "FromMinor"] ?? n[prefix + "Minor"] ?? null;
         const to = n[prefix + "ToMinor"] ?? n[prefix + "Minor"] ?? from;
         if ((!from && !to) || BigInt(to ?? from ?? "0") <= 0n)
           throw new BadRequestException("Save a positive client budget first");
@@ -1632,23 +1630,31 @@ export class OfficeService {
       const used = BigInt(
         (
           await c.query(
-            "SELECT coalesce(sum(octet_length(bytes)),0)::text AS n FROM tenant.office_media WHERE company_id=$1",
+            "SELECT coalesce(sum(coalesce(size_bytes,octet_length(bytes))),0)::text AS n FROM tenant.office_media WHERE company_id=$1",
             [p.companyId],
           )
         ).rows[0].n,
       );
       if (used + BigInt(bytes.length) > 104857600n)
         throw new ConflictException("Office file storage limit reached");
+      const id = randomUUID();
+      const storageKey = r2Storage.enabled
+        ? `companies/${p.companyId}/office-media/${id}`
+        : null;
+      if (storageKey) await r2Storage.put(storageKey, bytes, mime);
       const r = (
         await c.query(
-          "INSERT INTO tenant.office_media(company_id,created_by,client_id,kind,mime,bytes) VALUES($1,$2,$3,$4,$5,$6) RETURNING id",
+          "INSERT INTO tenant.office_media(id,company_id,created_by,client_id,kind,mime,bytes,storage_key,size_bytes) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id",
           [
+            id,
             p.companyId,
             p.id,
             x.kind === "contract" ? x.clientId : null,
             x.kind,
             mime,
-            bytes,
+            storageKey ? null : bytes,
+            storageKey,
+            bytes.length,
           ],
         )
       ).rows[0];
@@ -1672,7 +1678,11 @@ export class OfficeService {
       if (r.client_id) await this.client(c, p, r.client_id);
       else if (!p.permissions.includes("units.read"))
         throw new ForbiddenException();
-      return { mime: r.mime, bytes: Buffer.from(r.bytes), kind: r.kind };
+      const bytes = r.storage_key
+        ? await r2Storage.get(r.storage_key)
+        : r.bytes && Buffer.from(r.bytes);
+      if (!bytes) throw new NotFoundException("Media object is unavailable");
+      return { mime: r.mime, bytes, kind: r.kind };
     });
   }
 }

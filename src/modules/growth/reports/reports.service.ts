@@ -4,7 +4,10 @@ import type { PoolClient } from "pg";
 import type { Principal } from "../../../common/auth/access.js";
 import { DatabaseService } from "../../../infrastructure/database/database.service.js";
 import { SalesService } from "../../sales/leads/sales.service.js";
-import { STAGES } from "../../sales/leads/leads.dto.js";
+import {
+  STAGES,
+  BROKERAGE_LEAD_STATUSES,
+} from "../../sales/leads/leads.dto.js";
 import { recordTenantEvent } from "../../../infrastructure/outbox/domain-events.js";
 import type { ReportQuery, ReportExport } from "./reports.dto.js";
 export function reportStart(today: string, period: string) {
@@ -94,17 +97,25 @@ export class CompanyReportsService {
             value: "ct.value_minor",
             owner: "ct.owner_id",
           };
+    // A brokerage works its leads by lead status (the pipeline columns); an
+    // office by stage. A brokerage lead counts as won when it closed a deal.
+    const stageColumn = brokerage
+        ? "coalesce(l.brokerage_status,'new_lead')"
+        : "l.stage",
+      wonWhere = brokerage
+        ? "l.brokerage_status='closed_deal'"
+        : "l.stage='won'";
     const stages = (
       await c.query(
-        "SELECT l.stage,count(*)::int AS n FROM tenant.leads l WHERE " +
+        `SELECT ${stageColumn} AS stage,count(*)::int AS n FROM tenant.leads l WHERE ` +
           cohort +
-          " GROUP BY l.stage",
+          " GROUP BY 1",
         args,
       )
     ).rows;
     const sources = (
       await c.query(
-        "SELECT l.source,count(*)::int AS leads,count(*) FILTER(WHERE l.stage='won')::int AS won FROM tenant.leads l WHERE " +
+        `SELECT l.source,count(*)::int AS leads,count(*) FILTER(WHERE ${wonWhere})::int AS won FROM tenant.leads l WHERE ` +
           cohort +
           " GROUP BY l.source",
         args,
@@ -219,7 +230,10 @@ export class CompanyReportsService {
         deals: v.deals,
         valueMinor: v.value_minor,
       })),
-      funnel: STAGES.map((key) => ({
+      // "status" for a brokerage (lead statuses, not ordered steps), "stage"
+      // for an office (an ordered funnel).
+      funnelKind: brokerage ? "status" : "stage",
+      funnel: (brokerage ? BROKERAGE_LEAD_STATUSES : STAGES).map((key) => ({
         key,
         count: stages.find((s) => s.stage === key)?.n ?? 0,
       })),
@@ -299,7 +313,12 @@ export class CompanyReportsService {
             amountMajor(v.valueMinor),
           ]),
           [],
-          ["Current cohort stage", "Leads"],
+          [
+            data.funnelKind === "status"
+              ? "Current cohort lead status"
+              : "Current cohort stage",
+            "Leads",
+          ],
           ...data.funnel.map((f) => [f.key, f.count]),
           [],
           ["Lead source", "Retained cohort leads", "Current won %"],

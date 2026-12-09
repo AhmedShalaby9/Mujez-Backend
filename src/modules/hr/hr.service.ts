@@ -26,6 +26,8 @@ import {
   listInput,
 } from "./hr.schema.js";
 import type { z } from "zod";
+import { randomUUID } from "node:crypto";
+import { r2Storage } from "../../infrastructure/storage/r2.storage.js";
 const employeeSelect = `SELECT e.id,e.employee_code AS "employeeCode",e.name,e.email,e.phone,e.job_title AS "jobTitle",e.department_id AS "departmentId",d.name AS department,e.manager_id AS "managerId",e.reporting_team_id AS "reportingTeamId",(SELECT rt.name FROM tenant.teams rt WHERE rt.company_id=e.company_id AND rt.id=e.reporting_team_id) AS "reportingTeam",m.name AS manager,e.user_id AS "userId",u.name AS "crmName",u.status AS "crmStatus",u.email AS "loginEmail",tenant.employee_login_delivery(e.company_id,e.user_id) AS "loginDelivery",e.work_location AS "workLocation",e.employment_type AS "employmentType",e.status,e.joining_date::text AS "joiningDate",e.end_date::text AS "endDate",e.notes,e.version,e.created_at AS "createdAt",(SELECT s.base_minor::text FROM tenant.fin_salary_profiles s WHERE s.company_id=e.company_id AND s.employee_id=e.id AND s.active) AS "salaryMinor" FROM tenant.hr_employees e LEFT JOIN tenant.hr_departments d ON d.company_id=e.company_id AND d.id=e.department_id LEFT JOIN tenant.hr_employees m ON m.company_id=e.company_id AND m.id=e.manager_id LEFT JOIN tenant.users u ON u.company_id=e.company_id AND u.id=e.user_id`;
 const docSelect = `SELECT d.id,d.employee_id AS "employeeId",e.name AS employee,d.title,d.kind,d.file_name AS "fileName",d.mime_type AS "mimeType",d.size_bytes AS "sizeBytes",d.expires_date::text AS "expiresDate",d.archived,d.version,d.created_at AS "createdAt",(d.expires_date<(now() AT TIME ZONE 'Africa/Cairo')::date) AS expired,(d.expires_date BETWEEN (now() AT TIME ZONE 'Africa/Cairo')::date AND (now() AT TIME ZONE 'Africa/Cairo')::date+30) AS "expiringSoon" FROM tenant.hr_documents d JOIN tenant.hr_employees e ON e.company_id=d.company_id AND e.id=d.employee_id`;
 
@@ -581,10 +583,14 @@ export class HrService {
             BigInt(policy.storage_limit) * 1073741824n
         )
           throw new ConflictException("Company storage limit reached");
+        const documentId = randomUUID();
+        const storageKey = r2Storage.enabled ? `companies/${p.companyId}/hr-documents/${documentId}` : null;
+        if (storageKey) await r2Storage.put(storageKey, file!.buffer, f.mime);
         const r = (
           await c.query(
-            "INSERT INTO tenant.hr_documents(company_id,employee_id,title,kind,file_name,mime_type,size_bytes,sha256,content,expires_date,uploaded_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id",
+            "INSERT INTO tenant.hr_documents(id,company_id,employee_id,title,kind,file_name,mime_type,size_bytes,sha256,content,storage_key,expires_date,uploaded_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING id",
             [
+              documentId,
               p.companyId,
               b.employeeId,
               b.title,
@@ -593,7 +599,8 @@ export class HrService {
               f.mime,
               f.size,
               f.sha256,
-              file!.buffer,
+              storageKey ? null : file!.buffer,
+              storageKey,
               b.expiresDate,
               p.id,
             ],
@@ -626,13 +633,15 @@ export class HrService {
     return this.db.tenant(p.companyId!, async (c) => {
       const r = (
         await c.query(
-          "SELECT file_name,content FROM tenant.hr_documents WHERE company_id=$1 AND id=$2",
+          "SELECT file_name,content,storage_key FROM tenant.hr_documents WHERE company_id=$1 AND id=$2",
           [p.companyId, id],
         )
       ).rows[0];
       if (!r) throw new NotFoundException("Document not found");
       await this.event(c, p, id, "document.downloaded");
-      return { name: r.file_name, content: Buffer.from(r.content) };
+      const content = r.storage_key ? await r2Storage.get(r.storage_key) : r.content;
+      if (!content) throw new NotFoundException("Document content not found");
+      return { name: r.file_name, content: Buffer.from(content) };
     });
   }
 }

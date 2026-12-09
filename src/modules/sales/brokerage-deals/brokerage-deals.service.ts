@@ -11,6 +11,8 @@ import type { Principal } from "../../../common/auth/access.js";
 import { DatabaseService } from "../../../infrastructure/database/database.service.js";
 import { recordTenantEvent } from "../../../infrastructure/outbox/domain-events.js";
 import { isDeepStrictEqual } from "node:util";
+import { randomUUID } from "node:crypto";
+import { r2Storage } from "../../../infrastructure/storage/r2.storage.js";
 import { SalesService, ownWhere } from "../leads/sales.service.js";
 import {
   bookDeveloperClaim,
@@ -290,7 +292,7 @@ export class BrokerageDealsService {
     if (policy?.storage_limit !== null && policy?.storage_limit !== undefined) {
       const used = (
         await c.query(
-          `SELECT (coalesce((SELECT sum(size_bytes) FROM tenant.documents WHERE company_id=$1),0)+coalesce((SELECT sum(size_bytes) FROM tenant.hr_documents WHERE company_id=$1),0)+coalesce((SELECT sum(size_bytes) FROM tenant.leave_attachments WHERE company_id=$1),0)+coalesce((SELECT sum(octet_length(content)) FROM tenant.brokerage_deal_documents WHERE company_id=$1),0))::text AS n`,
+          `SELECT (coalesce((SELECT sum(size_bytes) FROM tenant.documents WHERE company_id=$1),0)+coalesce((SELECT sum(size_bytes) FROM tenant.hr_documents WHERE company_id=$1),0)+coalesce((SELECT sum(size_bytes) FROM tenant.leave_attachments WHERE company_id=$1),0)+coalesce((SELECT sum(coalesce(size_bytes,octet_length(content))) FROM tenant.brokerage_deal_documents WHERE company_id=$1),0))::text AS n`,
           [p.companyId],
         )
       ).rows[0].n;
@@ -300,11 +302,17 @@ export class BrokerageDealsService {
       )
         throw new ConflictException("Company storage limit reached");
     }
-    for (const { d, content } of files)
+    for (const { d, content } of files) {
+      const documentId = randomUUID();
+      const storageKey = r2Storage.enabled
+        ? `companies/${p.companyId}/brokerage-deal-documents/${documentId}`
+        : null;
+      if (storageKey) await r2Storage.put(storageKey, content, d.mimeType);
       await c.query(
-        "INSERT INTO tenant.brokerage_deal_documents(company_id,deal_id,kind,file_name,mime_type,content,uploaded_by) VALUES($1,$2,$3,$4,$5,$6,$7)",
-        [p.companyId, id, d.kind, d.fileName, d.mimeType, content, p.id],
+        "INSERT INTO tenant.brokerage_deal_documents(id,company_id,deal_id,kind,file_name,mime_type,content,storage_key,size_bytes,uploaded_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
+        [documentId, p.companyId, id, d.kind, d.fileName, d.mimeType, storageKey ? null : content, storageKey, content.length, p.id],
       );
+    }
   }
   private async event(c: PoolClient, p: Principal, r: any, action: string) {
     await c.query(
@@ -531,12 +539,14 @@ export class BrokerageDealsService {
       await this.row(c, p, id);
       const d = (
         await c.query(
-          "SELECT file_name,mime_type,content FROM tenant.brokerage_deal_documents WHERE company_id=$1 AND deal_id=$2 AND id=$3",
+          "SELECT file_name,mime_type,content,storage_key FROM tenant.brokerage_deal_documents WHERE company_id=$1 AND deal_id=$2 AND id=$3",
           [p.companyId, id, documentId],
         )
       ).rows[0];
       if (!d) throw new NotFoundException();
-      return d;
+      const content = d.storage_key ? await r2Storage.get(d.storage_key) : d.content;
+      if (!content) throw new NotFoundException("Document content not found");
+      return { ...d, content: Buffer.from(content) };
     });
   }
   async create(p: Principal, b: DealInput) {

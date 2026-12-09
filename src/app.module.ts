@@ -24,6 +24,8 @@ import {
   PlatformMeController,
 } from "./modules/identity/me.controller.js";
 import { DOMAIN_MODULES } from "./domain-modules.js";
+import { ProfileController } from "./modules/identity/profile/profile.controller.js";
+import { ProfileService } from "./modules/identity/profile/profile.service.js";
 @Global()
 @Module({
   providers: [
@@ -49,10 +51,12 @@ class EnvironmentModule {}
     OwnerActivationController,
     HealthController,
     TenantMeController,
+    ProfileController,
     PlatformMeController,
   ],
   providers: [
     SessionService,
+    ProfileService,
     ApiQuotaService,
     CompanyAccessService,
     { provide: APP_GUARD, useClass: ThrottlerGuard },

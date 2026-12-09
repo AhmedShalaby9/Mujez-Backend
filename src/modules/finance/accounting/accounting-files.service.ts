@@ -1,9 +1,11 @@
-import { Injectable, BadRequestException } from "@nestjs/common";
+import { Injectable, BadRequestException, NotFoundException } from "@nestjs/common";
 import { z } from "zod";
 import PDFDocument from "pdfkit";
+import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import type { Principal } from "../../../common/auth/access.js";
 import { AccountingCore } from "./accounting.core.js";
+import { r2Storage } from "../../../infrastructure/storage/r2.storage.js";
 import {
   inspectFile,
   type UploadFile,
@@ -59,10 +61,16 @@ export class AccountingFilesService {
       { ...b, sha256: f.sha256 },
       async (c) => {
         await this.core.row(c, p, kind, id);
+        const attachmentId = randomUUID();
+        const storageKey = r2Storage.enabled
+          ? `companies/${p.companyId}/finance-attachments/${attachmentId}`
+          : null;
+        if (storageKey) await r2Storage.put(storageKey, file!.buffer, f.mime);
         const r = (
           await c.query(
-            "INSERT INTO tenant.fin_attachments(company_id,entity_kind,entity_id,name,mime,size,sha256,content,uploaded_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id",
+            "INSERT INTO tenant.fin_attachments(id,company_id,entity_kind,entity_id,name,mime,size,sha256,content,storage_key,uploaded_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id",
             [
+              attachmentId,
               p.companyId,
               kind,
               id,
@@ -70,7 +78,8 @@ export class AccountingFilesService {
               f.mime,
               file!.buffer.length,
               f.sha256,
-              file!.buffer,
+              storageKey ? null : file!.buffer,
+              storageKey,
               p.id,
             ],
           )
@@ -84,7 +93,9 @@ export class AccountingFilesService {
     await this.core.access(p);
     return this.core.db.tenant(p.companyId!, async (c) => {
       const r = await this.core.row(c, p, "attachments", id);
-      return { name: r.name, mime: r.mime, content: Buffer.from(r.content) };
+      const content = r.storage_key ? await r2Storage.get(r.storage_key) : r.content;
+      if (!content) throw new NotFoundException("Attachment content not found");
+      return { name: r.name, mime: r.mime, content: Buffer.from(content) };
     });
   }
   async print(p: Principal, kind: string, id: string) {
