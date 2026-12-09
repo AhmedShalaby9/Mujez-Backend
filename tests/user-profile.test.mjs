@@ -205,6 +205,10 @@ test("a profile photo is uploaded, shown to colleagues, replaced and removed", a
     (await raw("me/profile/photo")).headers["content-type"],
     "image/jpeg",
   );
+  // Large phone photos are fine up to 20 MB; anything bigger is refused.
+  const big = Buffer.concat([png, Buffer.alloc(5 * 1024 * 1024, 3)]);
+  assert.equal((await upload(big)).body.hasAvatar, true);
+  await upload(Buffer.concat([png, Buffer.alloc(20 * 1024 * 1024, 3)]), 413);
   const removed = (await h.post("me/profile/photo/remove", {})).body;
   assert.equal(removed.hasAvatar, false);
   await raw("me/profile/photo", 404);

@@ -16,7 +16,7 @@ import { normalizePhone } from "../../sales/leads/sales.service.js";
 import type { ProfileUpdate } from "./profile.dto.js";
 
 export type AvatarFile = { buffer: Buffer; size: number };
-export const AVATAR_MAX_BYTES = 2 * 1024 * 1024;
+export const AVATAR_MAX_BYTES = 20 * 1024 * 1024;
 
 /** The image type from its first bytes (never trusts the declared type). */
 function imageType(b: Buffer) {
@@ -212,7 +212,7 @@ export class ProfileService {
     this.editable(p);
     if (!file?.buffer?.length) throw new BadRequestException("Choose a photo");
     if (file.buffer.length > AVATAR_MAX_BYTES)
-      throw new BadRequestException("Photos can be up to 2 MB");
+      throw new BadRequestException("Photos can be up to 20 MB");
     const mime = imageType(file.buffer);
     if (!mime) throw new BadRequestException("Use a JPEG, PNG or WebP photo");
     // A new key per photo, so caches never show the previous one.

@@ -7,7 +7,7 @@ CREATE TABLE tenant.user_avatars (
  company_id uuid NOT NULL,
  user_id uuid NOT NULL,
  mime_type text NOT NULL CHECK(mime_type IN ('image/jpeg','image/png','image/webp')),
- size_bytes integer NOT NULL CHECK(size_bytes BETWEEN 1 AND 2097152),
+ size_bytes integer NOT NULL CHECK(size_bytes BETWEEN 1 AND 20971520),
  storage_key text,
  content bytea,
  updated_at timestamptz NOT NULL DEFAULT now(),
