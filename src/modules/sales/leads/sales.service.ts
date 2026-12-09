@@ -1,4 +1,8 @@
 import {
+  teamOwnerWhere,
+  filterTeams,
+} from "../../../common/auth/team-filter.js";
+import {
   canSee,
   isRestricted,
   visibleUsers,
@@ -154,6 +158,7 @@ function filters(p: Principal, q: SalesQuery, board = false) {
     args.push(q.ownerId);
     where.push("l.owner_user_id=$" + args.length);
   }
+  if (q.teamId) where.push(teamOwnerWhere(args, q.teamId, "l.owner_user_id"));
   if (q.unassigned === "true") where.push("l.owner_user_id IS NULL");
   if (q.campaignId) {
     args.push(q.campaignId);
@@ -232,6 +237,8 @@ export class SalesService {
         leadCount: r.lead_count,
       })),
       canManage: p.permissions.includes("leads.manage"),
+      // Teams for the list filter (none for people who only see their own).
+      teams: p.scope === "own" ? [] : await filterTeams(c, p),
       wantTypes: UNIT_TYPES,
     }));
   }

@@ -28,7 +28,7 @@ import {
 import type { z } from "zod";
 import { randomUUID } from "node:crypto";
 import { r2Storage } from "../../infrastructure/storage/r2.storage.js";
-const employeeSelect = `SELECT e.id,e.employee_code AS "employeeCode",e.name,e.email,e.phone,e.job_title AS "jobTitle",e.department_id AS "departmentId",d.name AS department,e.manager_id AS "managerId",e.reporting_team_id AS "reportingTeamId",(SELECT rt.name FROM tenant.teams rt WHERE rt.company_id=e.company_id AND rt.id=e.reporting_team_id) AS "reportingTeam",m.name AS manager,e.user_id AS "userId",u.name AS "crmName",u.status AS "crmStatus",u.email AS "loginEmail",tenant.employee_login_delivery(e.company_id,e.user_id) AS "loginDelivery",e.work_location AS "workLocation",e.employment_type AS "employmentType",e.status,e.joining_date::text AS "joiningDate",e.end_date::text AS "endDate",e.notes,e.version,e.created_at AS "createdAt" FROM tenant.hr_employees e LEFT JOIN tenant.hr_departments d ON d.company_id=e.company_id AND d.id=e.department_id LEFT JOIN tenant.hr_employees m ON m.company_id=e.company_id AND m.id=e.manager_id LEFT JOIN tenant.users u ON u.company_id=e.company_id AND u.id=e.user_id`;
+const employeeSelect = `SELECT e.id,e.employee_code AS "employeeCode",e.name,e.email,e.phone,e.job_title AS "jobTitle",e.department_id AS "departmentId",d.name AS department,e.manager_id AS "managerId",e.reporting_team_id AS "reportingTeamId",(SELECT rt.name FROM tenant.teams rt WHERE rt.company_id=e.company_id AND rt.id=e.reporting_team_id) AS "reportingTeam",m.name AS manager,e.user_id AS "userId",u.name AS "crmName",u.status AS "crmStatus",u.email AS "loginEmail",tenant.employee_login_delivery(e.company_id,e.user_id) AS "loginDelivery",e.work_location AS "workLocation",e.employment_type AS "employmentType",e.status,e.joining_date::text AS "joiningDate",e.end_date::text AS "endDate",e.notes,e.version,e.created_at AS "createdAt",(SELECT s.base_minor::text FROM tenant.fin_salary_profiles s WHERE s.company_id=e.company_id AND s.employee_id=e.id AND s.active) AS "salaryMinor" FROM tenant.hr_employees e LEFT JOIN tenant.hr_departments d ON d.company_id=e.company_id AND d.id=e.department_id LEFT JOIN tenant.hr_employees m ON m.company_id=e.company_id AND m.id=e.manager_id LEFT JOIN tenant.users u ON u.company_id=e.company_id AND u.id=e.user_id`;
 const docSelect = `SELECT d.id,d.employee_id AS "employeeId",e.name AS employee,d.title,d.kind,d.file_name AS "fileName",d.mime_type AS "mimeType",d.size_bytes AS "sizeBytes",d.expires_date::text AS "expiresDate",d.archived,d.version,d.created_at AS "createdAt",(d.expires_date<(now() AT TIME ZONE 'Africa/Cairo')::date) AS expired,(d.expires_date BETWEEN (now() AT TIME ZONE 'Africa/Cairo')::date AND (now() AT TIME ZONE 'Africa/Cairo')::date+30) AS "expiringSoon" FROM tenant.hr_documents d JOIN tenant.hr_employees e ON e.company_id=d.company_id AND e.id=d.employee_id`;
 
 @Injectable()
@@ -288,13 +288,49 @@ export class HrService {
             [...a, q.limit, (q.page - 1) * q.limit],
           )
         ).rows;
-        return { items, total, page: q.page, limit: q.limit };
+        return {
+          items:
+            kind === "employees"
+              ? items.map((r) => this.salaryView(p, r))
+              : items,
+          total,
+          page: q.page,
+          limit: q.limit,
+        };
       },
       true,
     );
   }
+  /** Salaries are shown to the company admin only. */
+  private salaryView(p: Principal, row: any) {
+    if (!row || this.isOwner(p)) return row;
+    const { salaryMinor: _hidden, ...rest } = row;
+    return rest;
+  }
+  /** HR and Finance both on: where salaries live. Finance does not need to be
+   * set up yet; the salary profile is used once payroll runs. */
+  private async salaryModules(p: Principal) {
+    const company = await this.db.platform(
+      async (pc) =>
+        (
+          await pc.query(
+            "SELECT hr_enabled,finance_enabled FROM platform.companies WHERE id=$1",
+            [p.companyId],
+          )
+        ).rows[0],
+    );
+    return !!company?.hr_enabled && !!company?.finance_enabled;
+  }
   async saveEmployee(p: Principal, input: unknown, id?: string) {
     const b = this.parse(employeeInput, input);
+    if (b.salaryMinor !== undefined) {
+      if (!this.isOwner(p))
+        throw new ForbiddenException("Only the company admin can set a salary");
+      if (!(await this.salaryModules(p)))
+        throw new BadRequestException(
+          "Turn on the HR and Finance modules to set salaries",
+        );
+    }
     return this.write(p, "employee." + (id || "create"), b, async (c) => {
       const old = id
         ? await this.existing(c, p, "hr_employees", id, b.version)
@@ -415,6 +451,28 @@ export class HrService {
           )
         ).rows[0];
       }
+      if (b.salaryMinor !== undefined) {
+        const current = (
+          await c.query(
+            "SELECT deduction_minor::text,allowance_minor::text FROM tenant.fin_salary_profiles WHERE company_id=$1 AND employee_id=$2 FOR UPDATE",
+            [p.companyId, result.id],
+          )
+        ).rows[0];
+        if (
+          current &&
+          BigInt(current.deduction_minor) >=
+            BigInt(b.salaryMinor) + BigInt(current.allowance_minor)
+        )
+          throw new BadRequestException(
+            "Salary must be more than the employee's monthly deductions",
+          );
+        await c.query(
+          `INSERT INTO tenant.fin_salary_profiles(company_id,employee_id,base_minor) VALUES($1,$2,$3)
+           ON CONFLICT (company_id,employee_id) DO UPDATE SET base_minor=excluded.base_minor,active=true,version=tenant.fin_salary_profiles.version+1`,
+          [p.companyId, result.id, b.salaryMinor],
+        );
+        await this.event(c, p, result.id, "employee.salary_updated");
+      }
       if (!b.userId && b.email && b.status !== "offboarded")
         await this.employeeAccess.provision(c, p, result.id);
       await syncTeamReporting(c, p);
@@ -424,12 +482,15 @@ export class HrService {
         result.id,
         id ? "employee.updated" : "employee.created",
       );
-      return (
-        await c.query(employeeSelect + " WHERE e.company_id=$1 AND e.id=$2", [
-          p.companyId,
-          result.id,
-        ])
-      ).rows[0];
+      return this.salaryView(
+        p,
+        (
+          await c.query(employeeSelect + " WHERE e.company_id=$1 AND e.id=$2", [
+            p.companyId,
+            result.id,
+          ])
+        ).rows[0],
+      );
     });
   }
   async inviteEmployee(p: Principal, id: string, input: unknown) {
@@ -440,12 +501,15 @@ export class HrService {
     return this.write(p, "employee.login." + id, b, async (c) => {
       await this.existing(c, p, "hr_employees", id, b.version);
       await this.employeeAccess.provision(c, p, id, true);
-      return (
-        await c.query(employeeSelect + " WHERE e.company_id=$1 AND e.id=$2", [
-          p.companyId,
-          id,
-        ])
-      ).rows[0];
+      return this.salaryView(
+        p,
+        (
+          await c.query(employeeSelect + " WHERE e.company_id=$1 AND e.id=$2", [
+            p.companyId,
+            id,
+          ])
+        ).rows[0],
+      );
     });
   }
   async saveDepartment(p: Principal, input: unknown, id?: string) {
@@ -520,9 +584,7 @@ export class HrService {
         )
           throw new ConflictException("Company storage limit reached");
         const documentId = randomUUID();
-        const storageKey = r2Storage.enabled
-          ? `companies/${p.companyId}/hr-documents/${documentId}`
-          : null;
+        const storageKey = r2Storage.enabled ? `companies/${p.companyId}/hr-documents/${documentId}` : null;
         if (storageKey) await r2Storage.put(storageKey, file!.buffer, f.mime);
         const r = (
           await c.query(
