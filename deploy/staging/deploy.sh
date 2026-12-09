@@ -43,11 +43,14 @@ test -s "$backup_dir/$release_id.dump"
 dc run --rm -T --interactive=false maintenance node scripts/migrate.mjs
 dc run --rm -T --interactive=false maintenance node scripts/migrate-r2-files.mjs
 
-if ! dc up -d --no-build --wait --wait-timeout 120 api routing-worker mail-worker finance-worker; then
+if ! dc up -d --no-build --wait --wait-timeout 120 api routing-worker mail-worker finance-worker push-worker; then
   echo 'New API or background worker failed readiness; restoring previous services.' >&2
+  dc stop push-worker || true
   dc stop finance-worker || true
   dc stop mail-worker || true
-  if old_dc config --services | grep -qx 'finance-worker'; then
+  if old_dc config --services | grep -qx 'push-worker'; then
+    old_dc up -d --no-build --force-recreate --wait --wait-timeout 120 api routing-worker mail-worker finance-worker push-worker
+  elif old_dc config --services | grep -qx 'finance-worker'; then
     old_dc up -d --no-build --force-recreate --wait --wait-timeout 120 api routing-worker mail-worker finance-worker
   elif old_dc config --services | grep -qx 'mail-worker'; then
     old_dc up -d --no-build --force-recreate --wait --wait-timeout 120 api routing-worker mail-worker
