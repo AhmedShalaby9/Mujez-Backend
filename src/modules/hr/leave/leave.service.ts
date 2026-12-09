@@ -11,6 +11,7 @@ import {
   NotFoundException,
 } from "@nestjs/common";
 import { createHash } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import type { Principal } from "../../../common/auth/access.js";
 import { DatabaseService } from "../../../infrastructure/database/database.service.js";
@@ -20,6 +21,7 @@ import {
   type UploadFile,
 } from "../../finance/documents/documents.service.js";
 import { HrService } from "../hr.service.js";
+import { r2Storage } from "../../../infrastructure/storage/r2.storage.js";
 import {
   policyInput,
   requestInput,
@@ -944,15 +946,22 @@ export class LeaveService {
               BigInt(policy.storage_limit) * 1073741824n)
         )
           throw new ConflictException("Company storage limit reached");
+        const attachmentId = randomUUID();
+        const storageKey = r2Storage.enabled
+          ? `companies/${p.companyId}/leave-attachments/${attachmentId}`
+          : null;
+        if (storageKey) await r2Storage.put(storageKey, file!.buffer, f.mime);
         await c.query(
-          "INSERT INTO tenant.leave_attachments(company_id,request_id,file_name,mime_type,size_bytes,content,sha256,uploaded_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
+          "INSERT INTO tenant.leave_attachments(id,company_id,request_id,file_name,mime_type,size_bytes,content,storage_key,sha256,uploaded_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
           [
+            attachmentId,
             p.companyId,
             id,
             f.name,
             f.mime,
             f.size,
-            file!.buffer,
+            storageKey ? null : file!.buffer,
+            storageKey,
             f.sha256,
             p.id,
           ],
@@ -976,13 +985,15 @@ export class LeaveService {
         );
       const f = (
         await c.query(
-          "SELECT file_name,content FROM tenant.leave_attachments WHERE company_id=$1 AND request_id=$2",
+          "SELECT file_name,content,storage_key FROM tenant.leave_attachments WHERE company_id=$1 AND request_id=$2",
           [p.companyId, id],
         )
       ).rows[0];
       if (!f) throw new NotFoundException("Attachment not found");
       await this.event(c, p, id, "attachment_downloaded");
-      return { name: f.file_name, content: Buffer.from(f.content) };
+      const content = f.storage_key ? await r2Storage.get(f.storage_key) : f.content;
+      if (!content) throw new NotFoundException("Attachment content not found");
+      return { name: f.file_name, content: Buffer.from(content) };
     });
   }
 }

@@ -41,6 +41,7 @@ install -d -m 700 "$backup_dir"
 old_dc exec -T postgres pg_dump -U mujez_owner -d mujez -Fc > "$backup_dir/$release_id.dump"
 test -s "$backup_dir/$release_id.dump"
 dc run --rm -T --interactive=false maintenance node scripts/migrate.mjs
+dc run --rm -T --interactive=false maintenance node scripts/migrate-r2-files.mjs
 
 if ! dc up -d --no-build --wait --wait-timeout 120 api routing-worker mail-worker finance-worker; then
   echo 'New API or background worker failed readiness; restoring previous services.' >&2
