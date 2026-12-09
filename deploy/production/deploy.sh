@@ -33,6 +33,46 @@ elif needle not in s:
 else:
     p.write_text(s.replace(needle, replacement, 1))
 PY
+# Push notifications: the worker reads the Firebase service account mounted
+# from /opt/mujez-push/secrets. Added once to the carried-over compose file.
+python3 - "$candidate/compose.yaml" <<'PY'
+from pathlib import Path
+p = Path(__import__('sys').argv[1])
+s = p.read_text()
+if '\n  push-worker:\n' not in s:
+    block = """  push-worker:
+    image: ${API_IMAGE:-mujez-staging-api:current}
+    command: [node, dist/modules/identity/notifications/push.worker.js]
+    restart: unless-stopped
+    volumes:
+      - /opt/mujez-push/secrets:/run/mujez-push:ro
+    environment:
+      FIREBASE_SERVICE_ACCOUNT_FILE: /run/mujez-push/firebase.json
+    env_file:
+      - path: ./api.env
+        format: raw
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          CMD,
+          node,
+          -e,
+          "try{process.exit(Date.now()-require('fs').statSync('/tmp/mujez-push-heartbeat').mtimeMs<120000?0:1)}catch{process.exit(1)}",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    logging: *logging
+"""
+    anchor = '\n  maintenance:\n'
+    if anchor not in s:
+        raise SystemExit('production compose maintenance block not found')
+    p.write_text(s.replace(anchor, '\n' + block + '  maintenance:\n', 1))
+PY
 install -m 600 "$active/.env" "$candidate/.env"
 install -m 600 "$active/admin.env" "$candidate/admin.env"
 install -m 600 "$active/api.env" "$candidate/api.env"
@@ -59,9 +99,13 @@ old_dc exec -T postgres pg_dump -U mujez_owner -d mujez -Fc > "$backup_dir/$rele
 test -s "$backup_dir/$release_id.dump"
 dc run --rm -T --interactive=false maintenance node scripts/migrate.mjs
 dc run --rm -T --interactive=false maintenance node scripts/migrate-r2-files.mjs
-if ! dc up -d --no-build --wait --wait-timeout 120 api routing-worker mail-worker finance-worker; then
-  dc stop finance-worker mail-worker routing-worker || true
-  old_dc up -d --no-build --force-recreate --wait --wait-timeout 120 api routing-worker mail-worker finance-worker
+if ! dc up -d --no-build --wait --wait-timeout 120 api routing-worker mail-worker finance-worker push-worker; then
+  dc stop push-worker finance-worker mail-worker routing-worker || true
+  if old_dc config --services | grep -qx 'push-worker'; then
+    old_dc up -d --no-build --force-recreate --wait --wait-timeout 120 api routing-worker mail-worker finance-worker push-worker
+  else
+    old_dc up -d --no-build --force-recreate --wait --wait-timeout 120 api routing-worker mail-worker finance-worker
+  fi
   exit 1
 fi
 if [[ ! -L "$backend_path" ]]; then mv "$backend_path" "$backend_path-releases/initial-$release_id"; fi

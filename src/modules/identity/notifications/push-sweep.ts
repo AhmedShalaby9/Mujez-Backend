@@ -1,0 +1,161 @@
+import type { DatabaseService } from "../../../infrastructure/database/database.service.js";
+import type {
+  FcmClient,
+  PushMessage,
+} from "../../../infrastructure/push/fcm.client.js";
+
+/** Notification kinds that also go to the phone. Everything else stays in
+ * the bell only. */
+export const PUSH_KINDS = new Set([
+  "lead.assigned",
+  "lead.status_changed_by_other",
+  "lead.commented",
+  "task.assigned",
+  "cold_calls.assigned",
+  "cold_call.commented",
+  "cold_call.callback_due",
+  "brokerage.deal.created",
+  "brokerage.deal.updated",
+  "brokerage.deal.approved",
+  "brokerage.deal.rejected",
+  "leave.requested",
+  "leave.decided",
+  "advance.requested",
+  "advance.decided",
+  "push.test",
+]);
+
+const HEADINGS: Record<string, [string, string]> = {
+  "lead.assigned": ["New lead", "عميل جديد"],
+  "lead.status_changed_by_other": ["Lead status changed", "تغيرت حالة العميل"],
+  "lead.commented": ["New comment", "تعليق جديد"],
+  "task.assigned": ["New task", "مهمة جديدة"],
+  "cold_calls.assigned": ["Cold calls", "مكالمات باردة"],
+  "cold_call.commented": ["New comment", "تعليق جديد"],
+  "cold_call.callback_due": ["Callback due", "موعد معاودة"],
+  "brokerage.deal.created": ["Deals", "الصفقات"],
+  "brokerage.deal.updated": ["Deals", "الصفقات"],
+  "brokerage.deal.approved": ["Deal approved", "تمت الموافقة على الصفقة"],
+  "brokerage.deal.rejected": ["Deal rejected", "تم رفض الصفقة"],
+  "leave.requested": ["Leave request", "طلب إجازة"],
+  "leave.decided": ["Your leave", "إجازتك"],
+  "advance.requested": ["Salary advance", "سلفة"],
+  "advance.decided": ["Your salary advance", "سلفتك"],
+  "push.test": ["Mujez", "موجز"],
+};
+
+/** Older than this, a queued notification is not pushed any more. */
+const MAX_AGE_MINUTES = 60;
+
+/** Turns due cold-call callbacks into notifications for their owners, once
+ * per callback time. */
+export async function queueCallbacksDue(db: DatabaseService) {
+  const companies = await db.platform(
+    async (c) =>
+      (
+        await c.query(
+          "SELECT company_id FROM platform.cold_callback_due_companies LIMIT 500",
+        )
+      ).rows as { company_id: string }[],
+  );
+  let queued = 0;
+  for (const { company_id } of companies)
+    queued += await db.tenant(company_id, async (c) => {
+      const r = await c.query(
+        `INSERT INTO tenant.notifications(company_id,user_id,event_id,kind,required_permission,title,route)
+         SELECT cc.company_id,cc.owner_user_id,md5(cc.id::text||cc.follow_up_at::text)::uuid,'cold_call.callback_due','leads.read',
+           left('Time to call back '||cc.name||' · '||cc.phone,300),'/company/cold-calls'
+         FROM tenant.cold_calls cc JOIN tenant.users u ON u.company_id=cc.company_id AND u.id=cc.owner_user_id AND u.status='active' AND u.deleted_at IS NULL
+         WHERE cc.company_id=$1 AND cc.follow_up_at<=now() AND cc.follow_up_at>now()-interval '1 day'
+           AND cc.lead_id IS NULL AND cc.pipeline_status IS NULL
+         ON CONFLICT DO NOTHING`,
+        [company_id],
+      );
+      return r.rowCount ?? 0;
+    });
+  return queued;
+}
+
+/** Sends the queued notifications to the recipients' phones. Without Firebase
+ * configured the queue is simply cleared. */
+export async function runPushSweep(
+  db: DatabaseService,
+  fcm: FcmClient | null,
+  stopping = () => false,
+) {
+  let sent = 0,
+    skipped = 0,
+    removed = 0;
+  const companies = await db.platform(
+    async (c) =>
+      (
+        await c.query(
+          "SELECT company_id FROM platform.push_pending_companies LIMIT 500",
+        )
+      ).rows as { company_id: string }[],
+  );
+  for (const { company_id } of companies) {
+    if (stopping()) break;
+    const work = await db.tenant(company_id, async (c) => {
+      const rows = (
+        await c.query(
+          `UPDATE tenant.notifications n SET pushed_at=now()
+           WHERE n.id IN (SELECT id FROM tenant.notifications WHERE company_id=$1 AND pushed_at IS NULL ORDER BY created_at LIMIT 200 FOR UPDATE SKIP LOCKED)
+           RETURNING n.id,n.user_id,n.kind,n.title,n.route,n.created_at>now()-make_interval(mins=>$2) AS fresh`,
+          [company_id, MAX_AGE_MINUTES],
+        )
+      ).rows as Array<{
+        id: string;
+        user_id: string;
+        kind: string;
+        title: string;
+        route: string;
+        fresh: boolean;
+      }>;
+      const wanted = rows.filter((r) => r.fresh && PUSH_KINDS.has(r.kind));
+      skipped += rows.length - wanted.length;
+      if (!fcm || !wanted.length) return [];
+      const devices = (
+        await c.query(
+          "SELECT user_id,token,lang FROM tenant.push_devices WHERE company_id=$1 AND user_id=ANY($2::uuid[])",
+          [company_id, [...new Set(wanted.map((r) => r.user_id))]],
+        )
+      ).rows as Array<{ user_id: string; token: string; lang: string }>;
+      return wanted.flatMap((n) =>
+        devices
+          .filter((d) => d.user_id === n.user_id)
+          .map((d) => {
+            const [en, ar] = HEADINGS[n.kind] ?? ["Mujez", "موجز"];
+            const message: PushMessage = {
+              title: d.lang === "ar" ? ar : en,
+              body: n.title,
+              data: { notificationId: n.id, kind: n.kind, route: n.route },
+            };
+            return { token: d.token, message };
+          }),
+      );
+    });
+    const invalid: string[] = [];
+    for (const w of work) {
+      try {
+        const r = await fcm!.send(w.token, w.message);
+        if (r === "sent") sent++;
+        else if (r === "invalid_token") invalid.push(w.token);
+      } catch {
+        // A failed send is not retried: a late push is worse than none.
+      }
+    }
+    if (invalid.length)
+      removed += await db.tenant(
+        company_id,
+        async (c) =>
+          (
+            await c.query(
+              "DELETE FROM tenant.push_devices WHERE company_id=$1 AND token=ANY($2::text[])",
+              [company_id, invalid],
+            )
+          ).rowCount ?? 0,
+      );
+  }
+  return { sent, skipped, removed };
+}

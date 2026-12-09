@@ -40,6 +40,8 @@ const schema = z.object({
   R2_PUBLIC_BASE_URL: z.string().url().optional(),
   R2_ACCESS_KEY_ID: z.string().min(1).optional(),
   R2_SECRET_ACCESS_KEY: z.string().min(1).optional(),
+  /** Firebase service-account JSON for push notifications; push is off without it. */
+  FIREBASE_SERVICE_ACCOUNT_FILE: z.string().min(1).optional(),
 });
 export type Environment = z.infer<typeof schema>;
 export function parseEnvironment(input: NodeJS.ProcessEnv): Environment {
