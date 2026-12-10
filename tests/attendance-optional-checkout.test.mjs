@@ -73,10 +73,12 @@ afterEach(() => {
   h.state.principal = owner;
 });
 test("check-out is required by default and only managers change the setting", async () => {
-  assert.deepEqual((await h.get("attendance/settings")).body, {
-    checkoutRequired: true,
-    version: 0,
-  });
+  {
+    const st = (await h.get("attendance/settings")).body;
+    assert.equal(st.checkoutRequired, true);
+    assert.equal(st.version, 0);
+    assert.equal(st.location.mode, "off");
+  }
   h.state.principal = staffP;
   await h.post("attendance/settings", b({ checkoutRequired: false }), 403);
   h.state.principal = owner;
