@@ -435,3 +435,29 @@ test("the cold calls list shows each contact's latest comment, skipping calls lo
   );
   assert.equal((await row()).lastComment, "Sent the brochure on WhatsApp.");
 });
+
+test("WhatsApp and Switched off are call outcomes and keep the contact open", async () => {
+  const r = await contact("WhatsApp contact");
+  await h.post(
+    "cold-calls/" + r.id + "/calls",
+    b({
+      version: 0,
+      outcome: "whatsapp",
+      notes: "International number, replied on WhatsApp.",
+    }),
+  );
+  let d = await detail(r);
+  assert.equal(d.item.outcome, "whatsapp");
+  assert.equal(d.history[0].outcome, "whatsapp");
+  await h.post(
+    "cold-calls/" + r.id + "/calls",
+    b({ version: d.item.version, outcome: "switched_off" }),
+  );
+  d = await detail(r);
+  assert.equal(d.item.outcome, "switched_off");
+  await h.post(
+    "cold-calls/" + r.id + "/calls",
+    b({ version: d.item.version, outcome: "telegram" }),
+    400,
+  );
+});

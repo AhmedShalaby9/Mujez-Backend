@@ -20,7 +20,9 @@ import { SalesRequest, BROKERAGE_LEAD_STATUSES } from "../leads/leads.dto.js";
 export const CALL_OUTCOMES = [
   "answered",
   "no_answer",
+  "whatsapp",
   "busy",
+  "switched_off",
   "wrong_number",
   "not_interested",
   "interested",
