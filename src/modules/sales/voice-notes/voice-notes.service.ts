@@ -45,6 +45,8 @@ type Prepared = {
 /** Voice comments on leads and cold calls: the audio is stored (R2, or the
  * database without R2), Gemini transcribes it, and the transcript becomes a
  * normal comment that points at the recording so it can be played back. */
+/** Smaller than this is an empty recording. */
+const VOICE_MIN_BYTES = 1024;
 @Injectable()
 export class VoiceNotesService {
   constructor(
@@ -64,6 +66,14 @@ export class VoiceNotesService {
   ): Promise<Prepared> {
     if (!file?.buffer?.length)
       throw new BadRequestException("Record a voice note first");
+    // About 28 bytes is a file header with no sound (some iPhones recorded
+    // nothing); a second of speech is several KB.
+    if (file.buffer.length < VOICE_MIN_BYTES)
+      throw new BadRequestException({
+        code: "voice_empty",
+        message:
+          "The recording is empty: the microphone didn't capture any sound. Try again.",
+      });
     if (file.buffer.length > VOICE_MAX_BYTES)
       throw new BadRequestException("Voice notes can be up to 5 MB");
     let mime = (file.mimetype ?? "").split(";", 1)[0]!.trim().toLowerCase();
