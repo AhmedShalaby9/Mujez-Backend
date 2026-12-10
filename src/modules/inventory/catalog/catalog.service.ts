@@ -5,7 +5,8 @@ import {
   ConflictException,
   ForbiddenException,
 } from "@nestjs/common";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
+import type { Bi, PublicCard, PublicView } from "./catalog-share.page.js";
 import type { Principal } from "../../../common/auth/access.js";
 import { DatabaseService } from "../../../infrastructure/database/database.service.js";
 import { recordPlatformEvent } from "../../../infrastructure/outbox/domain-events.js";
@@ -320,6 +321,189 @@ export class CatalogService {
         )
       ).rows[0];
       return r;
+    });
+  }
+
+  // ---- public share links (WhatsApp) ----
+  /** A link to send a client. Reused for the same person, record and language. */
+  async share(p: Principal, k: string, id: string, raw: unknown) {
+    const kind = this.kind(k);
+    await this.access(p, kind);
+    const lang =
+      raw && typeof raw === "object" && (raw as any).lang === "en"
+        ? "en"
+        : "ar";
+    return this.db.platform(async (c) => {
+      const item = (
+        await c.query(
+          "SELECT id FROM platform.catalog_items WHERE id=$1 AND kind=$2 AND archived_at IS NULL",
+          [id, kind],
+        )
+      ).rows[0];
+      if (!item) throw new NotFoundException("Record not found");
+      const found = (
+        await c.query(
+          "SELECT token FROM platform.catalog_shares WHERE created_by=$1 AND item_id=$2 AND lang=$3",
+          [p.id, id, lang],
+        )
+      ).rows[0];
+      if (found) return { token: found.token as string };
+      const token = randomBytes(18).toString("base64url");
+      await c.query(
+        "INSERT INTO platform.catalog_shares(token,item_id,company_id,created_by,lang) VALUES($1,$2,$3,$4,$5) ON CONFLICT (created_by,item_id,lang) DO NOTHING",
+        [token, id, p.pool === "platform" ? null : p.companyId, p.id, lang],
+      );
+      const r = (
+        await c.query(
+          "SELECT token FROM platform.catalog_shares WHERE created_by=$1 AND item_id=$2 AND lang=$3",
+          [p.id, id, lang],
+        )
+      ).rows[0];
+      return { token: r.token as string };
+    });
+  }
+  /** The public view behind a share link: public details only. */
+  async shared(token: string): Promise<PublicView> {
+    if (!/^[A-Za-z0-9_-]{22,64}$/.test(token)) throw new NotFoundException();
+    return this.db.platform(async (c) => {
+      const s = (
+        await c.query(
+          `SELECT s.lang,s.company_id,i.*,i.price_minor::text,i.area::text,
+            (SELECT name FROM platform.catalog_items pa WHERE pa.id=i.parent_id) AS parent_name,
+            (SELECT min(ch.price_minor)::text FROM platform.catalog_items ch WHERE ch.parent_id=i.id AND ch.archived_at IS NULL AND ch.status='available' AND (ch.data->>'listing') IS DISTINCT FROM 'rental') AS from_price,
+            (SELECT count(*) FROM platform.catalog_items ch WHERE ch.parent_id=i.id AND ch.archived_at IS NULL AND ch.status='available')::int AS available
+           FROM platform.catalog_shares s JOIN platform.catalog_items i ON i.id=s.item_id
+           WHERE s.token=$1 AND i.archived_at IS NULL`,
+          [token],
+        )
+      ).rows[0];
+      if (!s) throw new NotFoundException();
+      if (s.company_id) {
+        const ok = (
+          await c.query(
+            "SELECT 1 FROM platform.companies WHERE id=$1 AND status IN ('active','trial')",
+            [s.company_id],
+          )
+        ).rowCount;
+        if (!ok) throw new NotFoundException();
+      }
+      await c.query(
+        "UPDATE platform.catalog_shares SET opens=opens+1,last_opened_at=now() WHERE token=$1",
+        [token],
+      );
+      const d = (s.data ?? {}) as Record<string, any>;
+      const str = (v: unknown) => (typeof v === "string" && v ? v : null);
+      const bi = (v: unknown): Bi =>
+        v && typeof v === "object"
+          ? {
+              en: str((v as any).en) ?? undefined,
+              ar: str((v as any).ar) ?? undefined,
+            }
+          : typeof v === "string"
+            ? { en: v, ar: v }
+            : null;
+      const lang = s.lang === "en" ? "en" : "ar";
+      const textOf = (v: unknown) => {
+        const b = bi(v);
+        return (lang === "ar" ? b?.ar || b?.en : b?.en || b?.ar) ?? null;
+      };
+      const childKind =
+        s.kind === "developers"
+          ? "compounds"
+          : s.kind === "compounds"
+            ? "units"
+            : null;
+      let children: PublicCard[] = [];
+      let childrenTotal = 0;
+      if (childKind) {
+        const onlyAvailable =
+          childKind === "units" ? "AND ch.status='available'" : "";
+        const rows = (
+          await c.query(
+            `SELECT ch.name,ch.status,ch.price_minor::text,ch.area::text,ch.bedrooms,ch.data->'location' AS location,ch.data->>'type' AS type,coalesce(ch.data->>'cover',ch.data->'photos'->>0) AS cover,
+              (SELECT min(u.price_minor)::text FROM platform.catalog_items u WHERE u.parent_id=ch.id AND u.archived_at IS NULL AND u.status='available' AND (u.data->>'listing') IS DISTINCT FROM 'rental') AS from_price,
+              count(*) OVER()::int AS total
+             FROM platform.catalog_items ch WHERE ch.parent_id=$1 AND ch.archived_at IS NULL ${onlyAvailable}
+             ORDER BY ${childKind === "units" ? "ch.price_minor NULLS LAST" : "ch.name->>'en'"} LIMIT 12`,
+            [s.id],
+          )
+        ).rows;
+        childrenTotal = rows[0]?.total ?? 0;
+        children = rows.map((r: any) => ({
+          name: bi(r.name),
+          location: bi(r.location),
+          cover: str(r.cover),
+          priceMinor: childKind === "units" ? (r.price_minor ?? null) : null,
+          fromPriceMinor: r.from_price ?? null,
+          bedrooms: r.bedrooms ?? null,
+          area: r.area ?? null,
+          type: str(r.type),
+          status: r.status,
+        }));
+      }
+      const FACILITIES: Record<string, string> = {
+        private_garden: "حديقة خاصة",
+        roof: "روف",
+        parking: "جراج",
+        pool: "حمام سباحة",
+        gym: "جيم",
+        security: "أمن",
+        clubhouse: "كلوب هاوس",
+        elevator: "أسانسير",
+      };
+      const facilities = (Array.isArray(d.facilities) ? d.facilities : [])
+        .map((f: unknown) => textOf(f))
+        .filter((f: string | null): f is string => !!f)
+        .map((f: string) =>
+          /^[a-z_]+$/.test(f)
+            ? lang === "ar" && FACILITIES[f]
+              ? FACILITIES[f]!
+              : f.replace(/_/g, " ").replace(/^./, (x) => x.toUpperCase())
+            : f,
+        )
+        .slice(0, 30);
+      return {
+        kind: s.kind,
+        lang,
+        name: bi(s.name),
+        parent: bi(s.parent_name),
+        status: s.status,
+        priceMinor: s.price_minor ?? null,
+        fromPriceMinor: s.from_price ?? null,
+        area: s.area ?? null,
+        bedrooms: s.bedrooms ?? null,
+        bathrooms: typeof d.bathrooms === "number" ? d.bathrooms : null,
+        type: str(d.type),
+        listing: str(d.listing),
+        finishing: textOf(d.finishing),
+        deliveryYear:
+          typeof d.deliveryYear === "number" ? d.deliveryYear : null,
+        location: bi(d.location),
+        description: bi(d.description),
+        photos: [
+          str(d.cover),
+          ...(Array.isArray(d.photos) ? d.photos : []).map(str),
+        ]
+          .filter((x, i, a): x is string => !!x && a.indexOf(x) === i)
+          .slice(0, 25),
+        logo: str(d.logo),
+        floorPlan: str(d.floorPlan),
+        masterPlan: str(d.masterPlan),
+        brochure: str(d.brochure),
+        map: str(d.map),
+        paymentPlans: (Array.isArray(d.paymentPlans) ? d.paymentPlans : [])
+          .slice(0, 10)
+          .map((x: any) => ({
+            name: bi(x?.name),
+            years: typeof x?.years === "number" ? x.years : null,
+            downPercent:
+              typeof x?.downPercent === "number" ? x.downPercent : null,
+          })),
+        facilities,
+        available: Number(s.available ?? 0),
+        children,
+        childrenTotal,
+      };
     });
   }
 }
