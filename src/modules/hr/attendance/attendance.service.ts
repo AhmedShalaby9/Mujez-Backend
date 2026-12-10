@@ -13,6 +13,7 @@ import { HrService } from "../hr.service.js";
 import { LeaveService } from "../leave/leave.service.js";
 import { EgyptHolidaysService } from "../leave/egypt-holidays.service.js";
 import {
+  settingsInput,
   scheduleInput,
   assignmentInput,
   punchInput,
@@ -59,6 +60,8 @@ const recordDto = (r: any) =>
         workDate: r.work_date?.toString().slice(0, 10),
         checkIn: iso(r.check_in),
         checkOut: iso(r.check_out),
+        /** Closed by the next check-in when check-out is optional. */
+        checkOutAuto: !!r.check_out_auto,
         checkInLocation: place(
           r.check_in_lat,
           r.check_in_lng,
@@ -250,7 +253,8 @@ export class AttendanceService {
       if (ctx.self && ctx.self.status !== "offboarded" && ctx.hasSelfRole)
         await this.ensureSchedule(c, p, ctx.self.id);
       const today = await this.today(c);
-      const open = ctx.self
+      const required = await this.checkoutRequired(c, p);
+      let open = ctx.self
         ? (
             await c.query(
               "SELECT *,work_date::text AS work_date FROM tenant.attendance_records WHERE company_id=$1 AND employee_id=$2 AND check_out IS NULL",
@@ -258,6 +262,7 @@ export class AttendanceService {
             )
           ).rows[0]
         : null;
+      if (await this.finishedOptional(c, p, open, required)) open = null;
       let shift = ctx.self
         ? await this.shift(
             c,
@@ -303,6 +308,7 @@ export class AttendanceService {
         canManage: ctx.canManage,
         hasSelfRole: ctx.hasSelfRole,
         attendanceModule: !!this.modules.get(p)?.attendance,
+        checkoutRequired: required,
         today,
         serverNow: this.clock.now().toISOString(),
         openRecord: recordDto(open),
@@ -316,6 +322,69 @@ export class AttendanceService {
             }
           : null,
         timezone: "Africa/Cairo",
+      };
+    });
+  }
+  /** Whether staff must check out (per company; on unless turned off). */
+  private async checkoutRequired(c: PoolClient, p: Principal) {
+    const row = (
+      await c.query(
+        "SELECT checkout_required FROM tenant.attendance_settings WHERE company_id=$1",
+        [p.companyId],
+      )
+    ).rows[0];
+    return row ? !!row.checkout_required : true;
+  }
+  /** An open record whose shift is over, when check-out is optional: it no
+   * longer blocks the next check-in. */
+  private async finishedOptional(
+    c: PoolClient,
+    p: Principal,
+    open: any,
+    required: boolean,
+  ) {
+    if (!open || required) return null;
+    const s = await this.shift(
+      c,
+      p,
+      open.employee_id,
+      open.work_date,
+      open.assignment_id,
+    );
+    return s && this.clock.now().getTime() >= s.end.getTime() ? s : null;
+  }
+  async settings(p: Principal) {
+    await this.access(p);
+    if (!this.canRead(p)) throw new ForbiddenException();
+    return this.db.tenant(p.companyId!, async (c) => {
+      const row = (
+        await c.query(
+          "SELECT checkout_required,version FROM tenant.attendance_settings WHERE company_id=$1",
+          [p.companyId],
+        )
+      ).rows[0];
+      return {
+        checkoutRequired: row ? !!row.checkout_required : true,
+        version: row?.version ?? 0,
+      };
+    });
+  }
+  async saveSettings(p: Principal, input: unknown) {
+    const b = this.hr.parse(settingsInput, input);
+    return this.write(p, "settings", b, async (c) => {
+      if (!this.canManage(p)) throw new ForbiddenException();
+      const row = (
+        await c.query(
+          `INSERT INTO tenant.attendance_settings(company_id,checkout_required,updated_by) VALUES($1,$2,$3)
+           ON CONFLICT (company_id) DO UPDATE SET checkout_required=excluded.checkout_required,updated_by=excluded.updated_by,version=tenant.attendance_settings.version+1,updated_at=now()
+           RETURNING checkout_required,version`,
+          [p.companyId, b.checkoutRequired, p.id],
+        )
+      ).rows[0];
+      await this.event(c, p, p.companyId!, "settings_updated");
+      return {
+        checkoutRequired: !!row.checkout_required,
+        version: row.version,
       };
     });
   }
@@ -583,7 +652,18 @@ export class AttendanceService {
         await this.punchEvent(c, p, r, "check_out", open);
         return recordDto(r);
       }
-      if (open)
+      const required = await this.checkoutRequired(c, p);
+      const finished = await this.finishedOptional(c, p, open, required);
+      if (finished) {
+        // Check-out is optional: close the previous day at its shift end.
+        const closed = (
+          await c.query(
+            "UPDATE tenant.attendance_records SET check_out=greatest($3::timestamptz,check_in+interval '1 minute'),check_out_auto=true,version=version+1,updated_at=now() WHERE company_id=$1 AND id=$2 RETURNING *,work_date::text AS work_date",
+            [p.companyId, open.id, finished.end],
+          )
+        ).rows[0];
+        await this.punchEvent(c, p, closed, "auto_check_out", open);
+      } else if (open)
         throw new ConflictException(
           "An attendance record is already open. Check out or request a correction.",
         );
@@ -710,6 +790,7 @@ export class AttendanceService {
     return this.db.tenant(
       p.companyId!,
       async (c) => {
+        const required = await this.checkoutRequired(c, p);
         const ctx = await this.ctx(c, p),
           employees = await this.employees(
             c,
@@ -724,7 +805,7 @@ export class AttendanceService {
         const raw = (
           await c.query(
             `WITH days AS(SELECT generate_series($3::date,$4::date,interval '1 day')::date AS day),rows AS(
-    SELECT e.id AS employee_id,d.day,coalesce(used.policy,a.policy) AS policy,r.id,r.check_in,r.check_out,r.version,r.check_in_lat,r.check_in_lng,r.check_in_accuracy,r.check_out_lat,r.check_out_lng,r.check_out_accuracy,coalesce(r.assignment_id,a.id) AS assignment_id
+    SELECT e.id AS employee_id,d.day,coalesce(used.policy,a.policy) AS policy,r.id,r.check_in,r.check_out,r.check_out_auto,r.version,r.check_in_lat,r.check_in_lng,r.check_in_accuracy,r.check_out_lat,r.check_out_lng,r.check_out_accuracy,coalesce(r.assignment_id,a.id) AS assignment_id
     FROM tenant.hr_employees e CROSS JOIN days d
     LEFT JOIN LATERAL(SELECT id,policy FROM tenant.attendance_assignments WHERE company_id=e.company_id AND employee_id=e.id AND effective_from<=d.day ORDER BY effective_from DESC LIMIT 1)a ON true
     LEFT JOIN tenant.attendance_records r ON r.company_id=e.company_id AND r.employee_id=e.id AND r.work_date=d.day
@@ -780,6 +861,7 @@ export class AttendanceService {
                 leavePm: slots.includes("pm"),
                 checkIn: r.check_in ? new Date(r.check_in).getTime() : null,
                 checkOut: r.check_out ? new Date(r.check_out).getTime() : null,
+                checkoutRequired: required,
               })
             : {
                 status: "not_scheduled",
@@ -805,6 +887,7 @@ export class AttendanceService {
             shiftEnd: iso(r.shift_end),
             checkIn: iso(r.check_in),
             checkOut: iso(r.check_out),
+            checkOutAuto: !!r.check_out_auto,
             checkInLocation: place(
               r.check_in_lat,
               r.check_in_lng,
