@@ -13,6 +13,8 @@ import { HrService } from "../hr.service.js";
 import { LeaveService } from "../leave/leave.service.js";
 import { EgyptHolidaysService } from "../leave/egypt-holidays.service.js";
 import {
+  locationInput,
+  resolveLocationInput,
   settingsInput,
   scheduleInput,
   assignmentInput,
@@ -23,6 +25,14 @@ import {
   correctionsQuery,
   classifyDay,
 } from "./attendance.schema.js";
+import {
+  distanceFromSite,
+  resolveMapsUrl,
+  type Site,
+} from "./attendance-site.js";
+
+/** A reading less precise than this is not trusted for a location check. */
+const MAX_ACCURACY_M = 150;
 @Injectable()
 export class AttendanceClock {
   now() {
@@ -62,6 +72,8 @@ const recordDto = (r: any) =>
         checkOut: iso(r.check_out),
         /** Closed by the next check-in when check-out is optional. */
         checkOutAuto: !!r.check_out_auto,
+        checkInDistanceM: r.check_in_distance_m ?? null,
+        checkInOutside: r.check_in_outside ?? null,
         checkInLocation: place(
           r.check_in_lat,
           r.check_in_lng,
@@ -309,6 +321,7 @@ export class AttendanceService {
         hasSelfRole: ctx.hasSelfRole,
         attendanceModule: !!this.modules.get(p)?.attendance,
         checkoutRequired: required,
+        locationMode: (await this.location(c, p)).mode,
         today,
         serverNow: this.clock.now().toISOString(),
         openRecord: recordDto(open),
@@ -353,6 +366,121 @@ export class AttendanceService {
     );
     return s && this.clock.now().getTime() >= s.end.getTime() ? s : null;
   }
+  /** The company's site and how strictly check-in is held to it. */
+  private async location(c: PoolClient, p: Principal) {
+    const r = (
+      await c.query(
+        "SELECT location_mode,site_lat,site_lng,site_polygon,site_radius_m,site_margin_m,site_label,site_source_url FROM tenant.attendance_settings WHERE company_id=$1",
+        [p.companyId],
+      )
+    ).rows[0];
+    const site:
+      (Site & { label: string | null; sourceUrl: string | null }) | null =
+      r && r.site_lat !== null
+        ? {
+            lat: r.site_lat,
+            lng: r.site_lng,
+            polygon: r.site_polygon ?? null,
+            radiusM: r.site_radius_m,
+            marginM: r.site_margin_m,
+            label: r.site_label,
+            sourceUrl: r.site_source_url,
+          }
+        : null;
+    return {
+      mode: (r?.location_mode ?? "off") as "off" | "flag" | "block",
+      site,
+    };
+  }
+  /** Checks a check-in location against the site. Block mode refuses; flag
+   * mode records it as outside. Off records the location only. */
+  private checkLocation(
+    loc: { mode: "off" | "flag" | "block"; site: Site | null },
+    point:
+      | { lat: number; lng: number; accuracy?: number; mocked?: boolean }
+      | undefined,
+  ) {
+    if (loc.mode === "off" || !loc.site)
+      return { distance: null, outside: null, mocked: !!point?.mocked };
+    const refuse = (code: string, message: string, extra = {}) => {
+      throw new BadRequestException({ code, message, ...extra });
+    };
+    const block = loc.mode === "block";
+    if (!point) {
+      if (block)
+        refuse(
+          "location_required",
+          "Turn on location to check in at the company",
+        );
+      return { distance: null, outside: true, mocked: false };
+    }
+    if (point.mocked) {
+      if (block)
+        refuse(
+          "location_mocked",
+          "Turn off apps that fake your location to check in",
+        );
+      return { distance: null, outside: true, mocked: true };
+    }
+    if (block && (point.accuracy ?? Infinity) > MAX_ACCURACY_M)
+      refuse(
+        "location_inaccurate",
+        "Your location isn't accurate enough yet. Wait a few seconds and try again.",
+        { accuracy: point.accuracy ?? null },
+      );
+    const distance = Math.round(distanceFromSite(loc.site, point));
+    const outside = distance > loc.site.marginM;
+    if (block && outside)
+      refuse(
+        "outside_site",
+        `You're ${distance} m away from the company's location. Check in when you arrive.`,
+        { distanceM: distance },
+      );
+    return { distance, outside, mocked: false };
+  }
+  async saveLocation(p: Principal, input: unknown) {
+    const b = this.hr.parse(locationInput, input);
+    return this.write(p, "location", b, async (c) => {
+      if (!this.canManage(p)) throw new ForbiddenException();
+      const s = b.site;
+      await c.query(
+        `INSERT INTO tenant.attendance_settings(company_id,location_mode,site_lat,site_lng,site_polygon,site_radius_m,site_margin_m,site_label,site_source_url,updated_by)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+         ON CONFLICT (company_id) DO UPDATE SET location_mode=excluded.location_mode,site_lat=excluded.site_lat,site_lng=excluded.site_lng,site_polygon=excluded.site_polygon,site_radius_m=excluded.site_radius_m,site_margin_m=excluded.site_margin_m,site_label=excluded.site_label,site_source_url=excluded.site_source_url,updated_by=excluded.updated_by,version=tenant.attendance_settings.version+1,updated_at=now()`,
+        [
+          p.companyId,
+          b.mode,
+          s?.lat ?? null,
+          s?.lng ?? null,
+          s?.polygon ? JSON.stringify(s.polygon) : null,
+          s?.radiusM ?? 100,
+          s?.marginM ?? 50,
+          s?.label ?? null,
+          s?.sourceUrl ?? null,
+          p.id,
+        ],
+      );
+      await this.event(c, p, p.companyId!, "location_updated");
+      return this.location(c, p);
+    });
+  }
+  /** Reads a Google Maps link (full or short) into coordinates. */
+  async resolveLocation(p: Principal, input: unknown) {
+    await this.access(p);
+    if (!this.canManage(p)) throw new ForbiddenException();
+    const b = this.hr.parse(resolveLocationInput, input);
+    let found = null;
+    try {
+      found = await resolveMapsUrl(b.url);
+    } catch {
+      found = null;
+    }
+    if (!found)
+      throw new BadRequestException(
+        "Couldn't read a location from this link. Search for the place or drop a pin on the map.",
+      );
+    return found;
+  }
   async settings(p: Principal) {
     await this.access(p);
     if (!this.canRead(p)) throw new ForbiddenException();
@@ -366,6 +494,7 @@ export class AttendanceService {
       return {
         checkoutRequired: row ? !!row.checkout_required : true,
         version: row?.version ?? 0,
+        location: await this.location(c, p),
       };
     });
   }
@@ -725,9 +854,10 @@ export class AttendanceService {
         (employment.end_date && date > employment.end_date)
       )
         throw new BadRequestException("Outside employment dates");
+      const where = this.checkLocation(await this.location(c, p), loc);
       const r = (
         await c.query(
-          "INSERT INTO tenant.attendance_records(company_id,employee_id,work_date,assignment_id,check_in,check_in_lat,check_in_lng,check_in_accuracy) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *,work_date::text AS work_date",
+          "INSERT INTO tenant.attendance_records(company_id,employee_id,work_date,assignment_id,check_in,check_in_lat,check_in_lng,check_in_accuracy,check_in_distance_m,check_in_outside,check_in_mocked) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *,work_date::text AS work_date",
           [
             p.companyId,
             self.id,
@@ -737,6 +867,9 @@ export class AttendanceService {
             loc?.lat ?? null,
             loc?.lng ?? null,
             loc?.accuracy ?? null,
+            where.distance,
+            where.outside,
+            where.mocked,
           ],
         )
       ).rows[0];
@@ -805,7 +938,7 @@ export class AttendanceService {
         const raw = (
           await c.query(
             `WITH days AS(SELECT generate_series($3::date,$4::date,interval '1 day')::date AS day),rows AS(
-    SELECT e.id AS employee_id,d.day,coalesce(used.policy,a.policy) AS policy,r.id,r.check_in,r.check_out,r.check_out_auto,r.version,r.check_in_lat,r.check_in_lng,r.check_in_accuracy,r.check_out_lat,r.check_out_lng,r.check_out_accuracy,coalesce(r.assignment_id,a.id) AS assignment_id
+    SELECT e.id AS employee_id,d.day,coalesce(used.policy,a.policy) AS policy,r.id,r.check_in,r.check_out,r.check_out_auto,r.check_in_distance_m,r.check_in_outside,r.version,r.check_in_lat,r.check_in_lng,r.check_in_accuracy,r.check_out_lat,r.check_out_lng,r.check_out_accuracy,coalesce(r.assignment_id,a.id) AS assignment_id
     FROM tenant.hr_employees e CROSS JOIN days d
     LEFT JOIN LATERAL(SELECT id,policy FROM tenant.attendance_assignments WHERE company_id=e.company_id AND employee_id=e.id AND effective_from<=d.day ORDER BY effective_from DESC LIMIT 1)a ON true
     LEFT JOIN tenant.attendance_records r ON r.company_id=e.company_id AND r.employee_id=e.id AND r.work_date=d.day
@@ -888,6 +1021,8 @@ export class AttendanceService {
             checkIn: iso(r.check_in),
             checkOut: iso(r.check_out),
             checkOutAuto: !!r.check_out_auto,
+            checkInDistanceM: r.check_in_distance_m ?? null,
+            checkInOutside: r.check_in_outside ?? null,
             checkInLocation: place(
               r.check_in_lat,
               r.check_in_lng,
