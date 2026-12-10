@@ -132,7 +132,10 @@ export function classifyDay(b: {
   leavePm: boolean;
   checkIn: number | null;
   checkOut: number | null;
+  /** Off: no "missing check-out", and a day without one counts until the shift end. */
+  checkoutRequired?: boolean;
 }) {
+  const required = b.checkoutRequired !== false;
   const half = (b.end - b.start) / 2,
     start = b.start + (b.leaveAm ? half : 0),
     end = b.end - (b.leavePm ? half : 0),
@@ -177,10 +180,21 @@ export function classifyDay(b: {
     workedMinutes:
       b.checkIn !== null && b.checkOut !== null
         ? Math.floor((b.checkOut - b.checkIn) / 60000)
-        : 0,
-    missingCheckout: b.checkIn !== null && b.checkOut === null && b.now > b.end,
+        : b.checkIn !== null && !required && b.now > b.end
+          ? Math.max(0, Math.floor((b.end - b.checkIn) / 60000))
+          : 0,
+    missingCheckout:
+      required && b.checkIn !== null && b.checkOut === null && b.now > b.end,
     leaveDays: (Number(b.leaveAm) + Number(b.leavePm)) / 2,
     workedOnDayOff:
       b.checkIn !== null && (b.holiday || !b.working || fullLeave),
   };
 }
+
+export const settingsInput = z
+  .object({
+    ...req,
+    version: z.number().int().positive().optional(),
+    checkoutRequired: z.boolean(),
+  })
+  .strict();
