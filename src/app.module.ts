@@ -1,4 +1,5 @@
 import { PublicSiteModule } from "./modules/public-site/public-site.module.js";
+import { AppVersionsModule } from "./modules/platform/app-versions/app-versions.module.js";
 import { ApiQuotaService } from "./common/auth/api-quota.service.js";
 import { NotificationsModule } from "./modules/identity/notifications/notifications.module.js";
 import { OwnerWelcomeModule } from "./modules/identity/welcome/welcome.module.js";
@@ -38,6 +39,7 @@ class EnvironmentModule {}
   imports: [
     NotificationsModule,
     PublicSiteModule,
+    AppVersionsModule,
     EnvironmentModule,
     OwnerWelcomeModule,
     DatabaseModule,
