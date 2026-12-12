@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { tenantHarness } from "./tenant-harness.mjs";
 import { GeminiTranscriptionClient } from "../dist/infrastructure/ai/gemini-transcription.client.js";
 let h, p, other, gemini, lead, cold;
-const audio = Buffer.from("fake-m4a-audio-bytes-".repeat(20));
+const audio = Buffer.from("fake-m4a-audio-bytes-".repeat(60));
 const voice = (
   path,
   fields,
@@ -138,7 +138,7 @@ test("a voice comment on a cold call appears in its history and plays back", asy
         version: cold.version,
       },
       201,
-      Buffer.from("webm-audio-".repeat(30)),
+      Buffer.from("webm-audio-".repeat(100)),
       "note.webm",
       "audio/webm;codecs=opus",
     )
@@ -174,10 +174,18 @@ test("voice comments reject missing, oversized or non-audio files and stale vers
     path,
     { requestId: randomUUID(), version: lead.version },
     415,
-    Buffer.from("not audio at all".repeat(10)),
+    Buffer.from("not audio at all".repeat(80)),
     "notes.txt",
     "text/plain",
   );
+  // An empty recording (only the m4a header, as some iPhones produced).
+  const empty = await voice(
+    path,
+    { requestId: randomUUID(), version: lead.version },
+    400,
+    Buffer.alloc(28, 1),
+  );
+  assert.equal(empty.body.code, "voice_empty");
   await voice(
     path,
     { requestId: randomUUID(), version: lead.version },
