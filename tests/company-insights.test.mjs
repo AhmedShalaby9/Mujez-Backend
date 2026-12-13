@@ -512,3 +512,32 @@ test("audit category filters apply before pagination and CSV exports are private
     h.state.principal = p;
   }
 });
+test("a Sales Admin opens the company dashboard like the admin, without workspace access", async () => {
+  h.state.principal = {
+    ...p,
+    pool: "company_user",
+    role: "sales_admin",
+    roles: ["sales_admin"],
+    scope: "company",
+    permissions: [
+      "leads.read",
+      "pipeline.read",
+      "tasks.read",
+      "contracts.read",
+      "units.read",
+      "projects.read",
+    ],
+  };
+  const d = (await h.get("company-overview")).body;
+  assert.equal(d.metrics.pipeline.saleValueMinor, "12345", "the whole company");
+  assert.equal(d.metrics.newLeads7d, 3);
+  // No sales access at all: still closed.
+  h.state.principal = {
+    ...p,
+    pool: "company_user",
+    scope: "company",
+    permissions: ["leave.self"],
+  };
+  await h.get("company-overview", 403);
+  h.state.principal = p;
+});
