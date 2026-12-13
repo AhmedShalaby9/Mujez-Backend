@@ -173,6 +173,29 @@ test("server-time punches are idempotent, personal and serialized; Cairo latenes
   h.state.principal = owner;
   const all = (await report("company")).body;
   assert.equal(all.summary.absent, 2);
+  // The status filter narrows the rows; the summary still counts everyone.
+  const only = async (status) =>
+    (
+      await h.get(
+        "attendance/report?view=company&from=2026-11-16&to=2026-11-16&status=" +
+          status,
+      )
+    ).body;
+  const late = await only("late");
+  assert.deepEqual(
+    late.items.map((x) => [x.employee, x.status]),
+    [["AttendanceStaff", "late"]],
+  );
+  assert.equal(late.total, 1);
+  assert.equal(late.summary.absent, 2);
+  assert.equal((await only("signed_in")).total, 1);
+  const missing = await only("not_signed_in");
+  assert.equal(missing.total, 2);
+  assert.ok(missing.items.every((x) => x.checkIn === null));
+  await h.get(
+    "attendance/report?view=company&from=2026-11-16&to=2026-11-16&status=away",
+    400,
+  );
   assert.equal(
     all.monthly.reduce((n, x) => n + x.late, 0),
     all.summary.late,

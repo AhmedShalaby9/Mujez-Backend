@@ -98,6 +98,20 @@ export class CatalogService {
       if (q.type) add("i.data->>'type'=?", q.type);
       if (q.listing) add("i.data->>'listing'=?", q.listing);
       if (q.bedrooms !== undefined) add("i.bedrooms=?", q.bedrooms);
+      if (q.priceMin !== undefined)
+        add("i.price_minor>=?::bigint", String(BigInt(q.priceMin) * 100n));
+      if (q.priceMax !== undefined)
+        add("i.price_minor<=?::bigint", String(BigInt(q.priceMax) * 100n));
+      if (q.finishing)
+        add(
+          "lower(coalesce(i.data->'finishing'->>'en',i.data->>'finishing'))=?",
+          {
+            fully_finished: "fully finished",
+            semi_finished: "semi finished",
+            core_and_shell: "core and shell",
+            furnished: "furnished",
+          }[q.finishing],
+        );
       if (q.filter === "top" || q.filter === "verified")
         add("i.data->>?='true'", q.filter);
       if (q.filter === "favorites") where.push("p.favorite=true");

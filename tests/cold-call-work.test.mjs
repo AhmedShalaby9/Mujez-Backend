@@ -193,12 +193,12 @@ test("callback queue shows due appointments and Cairo-day filters; closed outcom
   );
   await h.post(
     "cold-calls/" + r.id + "/calls",
-    b({ version: 1, outcome: "not_interested", followUpAt: await future() }),
+    b({ version: 1, outcome: "wrong_number", followUpAt: await future() }),
     400,
   );
   await h.post(
     "cold-calls/" + r.id + "/calls",
-    b({ version: 1, outcome: "not_interested", notes: "No longer looking." }),
+    b({ version: 1, outcome: "wrong_number", notes: "Not his number." }),
   );
   assert.equal((await detail(r)).item.followUpAt, null);
   assert.ok(

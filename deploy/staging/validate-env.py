@@ -29,6 +29,7 @@ def validate(candidate, current):
         'GEMINI_API_KEY', 'GEMINI_TRANSCRIBE_MODEL',
         'R2_ENDPOINT', 'R2_BUCKET', 'R2_PUBLIC_BASE_URL',
         'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY',
+        'META_APP_SECRET', 'META_WEBHOOK_VERIFY_TOKEN', 'META_API_VERSION',
     }
     if set(candidate) - allowed:
         raise ValueError('Unknown environment keys; update the deployment validator for new application settings')

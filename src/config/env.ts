@@ -40,6 +40,9 @@ const schema = z.object({
   R2_PUBLIC_BASE_URL: z.string().url().optional(),
   R2_ACCESS_KEY_ID: z.string().min(1).optional(),
   R2_SECRET_ACCESS_KEY: z.string().min(1).optional(),
+  META_APP_SECRET: z.string().min(1).optional(),
+  META_WEBHOOK_VERIFY_TOKEN: z.string().min(16).optional(),
+  META_API_VERSION: z.string().regex(/^v\d+\.\d+$/).default("v27.0"),
   /** Firebase service-account JSON for push notifications; push is off without it. */
   FIREBASE_SERVICE_ACCOUNT_FILE: z.string().min(1).optional(),
 });

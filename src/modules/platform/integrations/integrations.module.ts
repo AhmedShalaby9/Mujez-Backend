@@ -1,7 +1,9 @@
 import { Module } from "@nestjs/common";
-import { IntegrationsController, IntegrationsService } from "./integrations.js";
+import { IntegrationsController, IntegrationsService, MetaWebhookController } from "./integrations.js";
+import { SalesLeadsModule } from "../../sales/leads/leads.module.js";
 @Module({
-  controllers: [IntegrationsController],
+  imports: [SalesLeadsModule],
+  controllers: [IntegrationsController, MetaWebhookController],
   providers: [IntegrationsService],
 })
 export class PlatformIntegrationsModule {}

@@ -61,6 +61,7 @@ export class PipelineController {
           version: r.version,
           leadVersion: null,
           sample: false,
+          lastComment: r.last_comment ?? null,
         })),
         ...result.items,
       ],

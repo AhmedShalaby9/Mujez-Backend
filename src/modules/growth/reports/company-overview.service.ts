@@ -14,9 +14,13 @@ export class CompanyOverviewService {
     private readonly reports: CompanyReportsService,
   ) {}
   async overview(p: Principal, segment?: string) {
+    // The admin opens it with workspace.view; sales roles (a team's records,
+    // or the whole company for a Sales Admin) with leads.read.
     await this.sales.access(
       p,
-      isRestricted(p) ? "leads.read" : "workspace.view",
+      isRestricted(p) || !p.permissions.includes("workspace.view")
+        ? "leads.read"
+        : "workspace.view",
     );
     const can = (key: string) =>
       p.permissions.includes(key) &&

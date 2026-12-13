@@ -296,3 +296,49 @@ test("compound sale starting prices exclude rental listings in list and detail r
     "2680000000",
   );
 });
+test("units filter by price range in EGP and by finishing", async () => {
+  h.state.principal = admin;
+  const place = (
+    await h.post(
+      "catalog/compounds",
+      req({ parentId: developer.id, name: { en: "Range compound", ar: "" } }),
+    )
+  ).body;
+  const make = async (en, egp, finishing) => {
+    const u = (
+      await h.post(
+        "catalog/units",
+        req({
+          parentId: place.id,
+          status: "available",
+          name: { en, ar: "" },
+          priceMinor: String(egp * 100),
+        }),
+      )
+    ).body;
+    await h.db.query(
+      "UPDATE platform.catalog_items SET data=data||jsonb_build_object('finishing',jsonb_build_object('en',$2::text,'ar','')) WHERE id=$1",
+      [u.id, finishing],
+    );
+  };
+  await make("Range low", 3_000_000, "Core and shell");
+  await make("Range mid", 8_000_000, "Fully finished");
+  await make("Range high", 25_000_000, "Semi finished");
+  h.state.principal = other;
+  const names = async (q) =>
+    (await h.get("catalog/units?q=Range&" + q)).body.items
+      .map((i) => i.name.en)
+      .sort();
+  assert.deepEqual(await names("priceMin=5000000&priceMax=10000000"), [
+    "Range mid",
+  ]);
+  assert.deepEqual(await names("priceMin=5000000"), [
+    "Range high",
+    "Range mid",
+  ]);
+  assert.deepEqual(await names("priceMax=5000000"), ["Range low"]);
+  assert.deepEqual(await names("finishing=core_and_shell"), ["Range low"]);
+  assert.deepEqual(await names("finishing=semi_finished&priceMax=5000000"), []);
+  await h.get("catalog/units?finishing=painted", 400);
+  await h.get("catalog/units?priceMin=-1", 400);
+});

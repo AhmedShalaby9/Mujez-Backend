@@ -394,6 +394,12 @@ test("notes and opportunity edits persist with actual actor and paginated activi
   lead = (await post("leads/" + lead.id + "/notes", body)).body;
   assert.equal(lead.lastComment, body.note);
   assert.equal((await detail(lead.id)).lastComment, body.note);
+  // The pipeline list shows the same latest comment.
+  const card = (await get("pipeline?limit=100")).body.items.find(
+    (x) => x.leadId === lead.id,
+  );
+  assert.ok(card, "lead is on the pipeline");
+  assert.equal(card.lastComment, body.note);
   await post("leads/" + lead.id + "/notes", body);
   const a = (await get("leads/" + lead.id + "/activities?limit=1")).body;
   assert.equal(a.items[0].kind, "lead.note_added");
@@ -836,7 +842,10 @@ test("segment is optional (Not set), an optional project links to an active comp
   );
   const original = p;
   try {
-    p = { ...original, permissions: [...original.permissions, "projects.read"] };
+    p = {
+      ...original,
+      permissions: [...original.permissions, "projects.read"],
+    };
     await post(
       "leads",
       draft({ phone: "+12025550922", projectId: archivedProject }),
@@ -855,9 +864,8 @@ test("segment is optional (Not set), an optional project links to an active comp
     assert.equal(withProject.project.id, project);
     assert.equal(withProject.project.name.en, "Test Towers");
     assert.equal(withProject.lastComment, "Walked in asking about Test Towers");
-    const activity = (
-      await get("leads/" + withProject.id + "/activities")
-    ).body;
+    const activity = (await get("leads/" + withProject.id + "/activities"))
+      .body;
     assert.ok(
       activity.items.some(
         (a) =>

@@ -86,6 +86,9 @@ export const reportInput = z
     to: z.iso.date(),
     employeeId: z.uuid().optional(),
     departmentId: z.uuid().optional(),
+    /** signed_in: checked in (on time or late); late: checked in late;
+     * not_signed_in: a workday with no check-in yet, or absent. */
+    status: z.enum(["signed_in", "late", "not_signed_in"]).optional(),
     page: z.coerce.number().int().min(1).max(100000).default(1),
     limit: z.coerce.number().int().min(1).max(100).default(50),
   })
