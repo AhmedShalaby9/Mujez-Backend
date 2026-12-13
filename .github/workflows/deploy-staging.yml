@@ -40,6 +40,8 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          META_APP_SECRET: ${{ secrets.META_APP_SECRET }}
+          META_WEBHOOK_VERIFY_TOKEN: ${{ secrets.META_WEBHOOK_VERIFY_TOKEN }}
           BACKEND_PATH: ${{ vars.BACKEND_PATH || '/opt/mujez-staging/backend' }}
         run: |
           set -euo pipefail
@@ -53,6 +55,8 @@ jobs:
           if [[ -n "${GEMINI_API_KEY:-}" ]]; then printf 'GEMINI_API_KEY=%s\n' "$GEMINI_API_KEY" >> "$RUNNER_TEMP/staging.env"; fi
           printf 'R2_ENDPOINT=https://f501a67ac149c8fe3f2cc57c530f3821.r2.cloudflarestorage.com\nR2_BUCKET=mujez-staging\nR2_PUBLIC_BASE_URL=https://pub-0534758b11f345b090fc7d1c67a9584e.r2.dev\n' >> "$RUNNER_TEMP/staging.env"
           printf 'R2_ACCESS_KEY_ID=%s\nR2_SECRET_ACCESS_KEY=%s\n' "$R2_ACCESS_KEY_ID" "$R2_SECRET_ACCESS_KEY" >> "$RUNNER_TEMP/staging.env"
+          if [[ -n "${META_APP_SECRET:-}" ]]; then printf 'META_APP_SECRET=%s\n' "$META_APP_SECRET" >> "$RUNNER_TEMP/staging.env"; fi
+          if [[ -n "${META_WEBHOOK_VERIFY_TOKEN:-}" ]]; then printf 'META_WEBHOOK_VERIFY_TOKEN=%s\n' "$META_WEBHOOK_VERIFY_TOKEN" >> "$RUNNER_TEMP/staging.env"; fi
           tar --exclude='*.env' --exclude='.env*' --exclude='__pycache__' -czf "$RUNNER_TEMP/source.tar.gz" \
             Dockerfile .dockerignore package.json package-lock.json tsconfig.json src assets scripts database deploy
           ssh staging-actions "install -d -m 700 $incoming"

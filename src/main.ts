@@ -5,7 +5,7 @@ import { AppModule } from "./app.module.js";
 import { ENV, type Environment } from "./config/env.js";
 import { configureApp } from "./common/http/configure-app.js";
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule, { bodyParser: true });
+  const app = await NestFactory.create(AppModule, { bodyParser: true, rawBody: true });
   // Deal submissions can carry documents. Keep the larger limit on this route only.
   app.use("/api/v1/brokerage/deals", json({ limit: "15mb" }));
   app.use("/api/v1/ai-chat/transcribe", json({ limit: "15mb" }));
