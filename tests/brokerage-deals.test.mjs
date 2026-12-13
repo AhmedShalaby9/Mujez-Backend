@@ -505,3 +505,20 @@ test("deals filter by several statuses, creation period and my deals, with facet
   await h.get("brokerage/deals?statuses=reservation,unknown", 400);
   await h.get("brokerage/deals?period=week", 400);
 });
+
+test("only the owner and Sales Admins see the Inventory developers list", async () => {
+  h.state.principal = agent;
+  await h.get("brokerage/developers", 403);
+  h.state.principal = { ...agent, role: "sales_admin", roles: ["sales_admin"] };
+  assert.ok(
+    (await h.get("brokerage/developers")).body.some(
+      (d) => d.id === developer.id,
+    ),
+  );
+  h.state.principal = owner;
+  assert.ok(
+    (await h.get("brokerage/developers")).body.some(
+      (d) => d.id === developer.id,
+    ),
+  );
+});

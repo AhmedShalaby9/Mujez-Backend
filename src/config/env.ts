@@ -43,6 +43,8 @@ const schema = z.object({
   META_APP_SECRET: z.string().min(1).optional(),
   META_WEBHOOK_VERIFY_TOKEN: z.string().min(16).optional(),
   META_API_VERSION: z.string().regex(/^v\d+\.\d+$/).default("v27.0"),
+  /** Firebase service-account JSON for push notifications; push is off without it. */
+  FIREBASE_SERVICE_ACCOUNT_FILE: z.string().min(1).optional(),
 });
 export type Environment = z.infer<typeof schema>;
 export function parseEnvironment(input: NodeJS.ProcessEnv): Environment {

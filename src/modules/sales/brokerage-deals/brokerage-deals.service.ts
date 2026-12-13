@@ -310,7 +310,18 @@ export class BrokerageDealsService {
       if (storageKey) await r2Storage.put(storageKey, content, d.mimeType);
       await c.query(
         "INSERT INTO tenant.brokerage_deal_documents(id,company_id,deal_id,kind,file_name,mime_type,content,storage_key,size_bytes,uploaded_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
-        [documentId, p.companyId, id, d.kind, d.fileName, d.mimeType, storageKey ? null : content, storageKey, content.length, p.id],
+        [
+          documentId,
+          p.companyId,
+          id,
+          d.kind,
+          d.fileName,
+          d.mimeType,
+          storageKey ? null : content,
+          storageKey,
+          content.length,
+          p.id,
+        ],
       );
     }
   }
@@ -544,7 +555,9 @@ export class BrokerageDealsService {
         )
       ).rows[0];
       if (!d) throw new NotFoundException();
-      const content = d.storage_key ? await r2Storage.get(d.storage_key) : d.content;
+      const content = d.storage_key
+        ? await r2Storage.get(d.storage_key)
+        : d.content;
       if (!content) throw new NotFoundException("Document content not found");
       return { ...d, content: Buffer.from(content) };
     });
@@ -729,8 +742,15 @@ export class BrokerageDealsService {
       return dto(r);
     });
   }
+  /** The Inventory section (the company's developers list) is for the owner
+   * and Sales Admins only; agents pick developers in the deal form, which has
+   * its own options endpoint. */
   async developers(p: Principal) {
     await this.access(p);
+    if (!canApprove(p))
+      throw new ForbiddenException(
+        "Inventory is available to company admins and Sales Admins",
+      );
     return this.db.tenant(
       p.companyId!,
       async (c) =>

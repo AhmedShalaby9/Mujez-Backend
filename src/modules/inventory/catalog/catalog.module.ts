@@ -8,8 +8,15 @@ import {
   Query,
   Body,
   ParseUUIDPipe,
+  Res,
+  NotFoundException,
 } from "@nestjs/common";
-import { RequireAccess } from "../../../common/auth/access.js";
+import type { Response } from "express";
+import { Public, RequireAccess } from "../../../common/auth/access.js";
+import {
+  catalogSharePage,
+  catalogUnavailablePage,
+} from "./catalog-share.page.js";
 import type { AuthRequest } from "../../../common/auth/access.guard.js";
 import { CatalogService } from "./catalog.service.js";
 @Controller("api/v1/catalog")
@@ -53,6 +60,18 @@ export class CatalogController {
   ) {
     return this.s.archive(r.principal, k, id, b);
   }
+  /** A public link to send a client (WhatsApp). */
+  @Post(":kind/:id/share") share(
+    @Req() r: AuthRequest,
+    @Param("kind") k: string,
+    @Param("id", ParseUUIDPipe) id: string,
+    @Body() b: Record<string, unknown>,
+  ) {
+    return this.s.share(r.principal, k, id, b).then((x) => ({
+      ...x,
+      url: `${origin(r)}/api/v1/shared/catalog/${x.token}`,
+    }));
+  }
   @Post(":kind/:id/preference") preference(
     @Req() r: AuthRequest,
     @Param("kind") k: string,
@@ -62,9 +81,46 @@ export class CatalogController {
     return this.s.preference(r.principal, k, id, b);
   }
 }
+/** The page a client opens from a share link. No login. */
+@Public()
+@Controller("api/v1/shared/catalog")
+export class CatalogShareController {
+  constructor(private readonly s: CatalogService) {}
+  @Get(":token") async page(
+    @Param("token") token: string,
+    @Res() res: Response,
+  ) {
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader(
+      "Content-Security-Policy",
+      "default-src 'none'; img-src https:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    );
+    try {
+      const view = await this.s.shared(token);
+      res.send(
+        catalogSharePage(
+          view,
+          `${origin(res.req)}/api/v1/shared/catalog/${token}`,
+        ),
+      );
+    } catch (e) {
+      if (!(e instanceof NotFoundException)) throw e;
+      res.status(404).send(catalogUnavailablePage());
+    }
+  }
+}
+/** Absolute address for links and previews. */
+function origin(r: { headers: Record<string, unknown> }) {
+  const host = String(r.headers.host ?? "");
+  return (
+    (/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(host) ? "http://" : "https://") +
+    host
+  );
+}
 @Module({
   providers: [CatalogService],
-  controllers: [CatalogController],
+  controllers: [CatalogController, CatalogShareController],
   exports: [CatalogService],
 })
 export class CatalogModule {}

@@ -40,6 +40,8 @@ const location = z
     lat: z.number().min(-90).max(90),
     lng: z.number().min(-180).max(180),
     accuracy: z.number().min(0).max(100000).transform(Math.round).optional(),
+    /** The phone reports a faked location (Android mock locations). */
+    mocked: z.boolean().optional(),
   })
   .strict();
 export const punchInput = z
@@ -132,7 +134,10 @@ export function classifyDay(b: {
   leavePm: boolean;
   checkIn: number | null;
   checkOut: number | null;
+  /** Off: no "missing check-out", and a day without one counts until the shift end. */
+  checkoutRequired?: boolean;
 }) {
+  const required = b.checkoutRequired !== false;
   const half = (b.end - b.start) / 2,
     start = b.start + (b.leaveAm ? half : 0),
     end = b.end - (b.leavePm ? half : 0),
@@ -177,10 +182,55 @@ export function classifyDay(b: {
     workedMinutes:
       b.checkIn !== null && b.checkOut !== null
         ? Math.floor((b.checkOut - b.checkIn) / 60000)
-        : 0,
-    missingCheckout: b.checkIn !== null && b.checkOut === null && b.now > b.end,
+        : b.checkIn !== null && !required && b.now > b.end
+          ? Math.max(0, Math.floor((b.end - b.checkIn) / 60000))
+          : 0,
+    missingCheckout:
+      required && b.checkIn !== null && b.checkOut === null && b.now > b.end,
     leaveDays: (Number(b.leaveAm) + Number(b.leavePm)) / 2,
     workedOnDayOff:
       b.checkIn !== null && (b.holiday || !b.working || fullLeave),
   };
 }
+
+export const settingsInput = z
+  .object({
+    ...req,
+    version: z.number().int().positive().optional(),
+    checkoutRequired: z.boolean(),
+  })
+  .strict();
+
+const point = z
+  .object({
+    lat: z.number().min(-90).max(90),
+    lng: z.number().min(-180).max(180),
+  })
+  .strict();
+/** The company's attendance site and how strictly check-in is held to it. */
+export const locationInput = z
+  .object({
+    ...req,
+    mode: z.enum(["off", "flag", "block"]),
+    site: z
+      .object({
+        lat: z.number().min(-90).max(90),
+        lng: z.number().min(-180).max(180),
+        polygon: z.array(point).min(3).max(100).nullable().default(null),
+        radiusM: z.number().int().min(10).max(2000).default(100),
+        marginM: z.number().int().min(0).max(500).default(50),
+        label: z.string().trim().max(200).nullable().default(null),
+        sourceUrl: z.string().trim().max(2000).nullable().default(null),
+      })
+      .strict()
+      .nullable()
+      .default(null),
+  })
+  .strict()
+  .refine(
+    (b) => b.mode === "off" || !!b.site,
+    "Set the company location first",
+  );
+export const resolveLocationInput = z
+  .object({ url: z.string().trim().min(10).max(2000) })
+  .strict();

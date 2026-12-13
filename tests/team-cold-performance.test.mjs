@@ -153,7 +153,9 @@ test("all six outcomes use immutable call history and Cairo midnight period boun
   assert.deepEqual(s.outcomes, {
     answered: 0,
     no_answer: 1,
+    whatsapp: 0,
     busy: 1,
+    switched_off: 0,
     wrong_number: 1,
     not_interested: 1,
     interested: 1,

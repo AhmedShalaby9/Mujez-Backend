@@ -18,6 +18,30 @@ export class AttendanceController {
   @Get("context") context(@Req() r: AuthRequest) {
     return this.s.context(r.principal);
   }
+  /** Per company: whether staff must check out. */
+  @Get("settings") settings(@Req() r: AuthRequest) {
+    return this.s.settings(r.principal);
+  }
+  @Post("settings") saveSettings(
+    @Req() r: AuthRequest,
+    @Body() b: Record<string, unknown>,
+  ) {
+    return this.s.saveSettings(r.principal, b);
+  }
+  /** The company location and how strictly check-in is held to it. */
+  @Post("location") saveLocation(
+    @Req() r: AuthRequest,
+    @Body() b: Record<string, unknown>,
+  ) {
+    return this.s.saveLocation(r.principal, b);
+  }
+  /** Reads a Google Maps link into coordinates. */
+  @Post("location/resolve") resolveLocation(
+    @Req() r: AuthRequest,
+    @Body() b: Record<string, unknown>,
+  ) {
+    return this.s.resolveLocation(r.principal, b);
+  }
   @Get("schedules") schedules(@Req() r: AuthRequest) {
     return this.s.schedules(r.principal);
   }
