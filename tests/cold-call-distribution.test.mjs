@@ -214,15 +214,155 @@ test("when the period ends only untouched, unanswered and busy contacts are rele
   );
   h.state.principal = owner;
   const after = await bySource("Expo");
+  // They go back to the manager who handed them out.
   assert.deepEqual(
     after.map((r) => r.ownerId),
-    [null, null, null, solo.id, solo.id, solo.id],
+    [owner.id, owner.id, owner.id, solo.id, solo.id, solo.id],
   );
   assert.ok(after.every((r) => r.assignmentExpiresAt === null));
+  assert.ok(after.slice(0, 3).every((r) => r.returnedAt));
+  assert.equal(
+    after[1].outcome,
+    "no_answer",
+    "an expired one keeps its history",
+  );
   const [entry] = await history(rows[0].id);
   assert.equal(entry.kind, "unassigned");
   assert.equal(entry.actor, null);
   assert.equal(entry.details.reason, "expired");
+  assert.equal(entry.details.returnedToId, owner.id);
+  assert.equal(
+    (await list("&assignment=returned")).filter((r) => r.source === "Expo")
+      .length,
+    3,
+  );
+  const told = (
+    await h.db.query(
+      "SELECT title FROM tenant.notifications WHERE user_id=$1 AND kind='cold_call.returned'",
+      [owner.id],
+    )
+  ).rows;
+  assert.deepEqual(
+    told.map((r) => r.title),
+    ["3 cold calls came back to you · their time ended"],
+  );
+  // The manager hands them out again like the pool.
+  const again = (
+    await h.post(
+      "cold-calls/distribute",
+      b({ source: "Expo", ownerId: advisor.id }),
+    )
+  ).body;
+  assert.equal(again.assigned, 3);
+  assert.equal((await list("&assignment=returned")).length, 0);
+});
+
+test("Not interested goes straight back to the manager and starts clean for the next salesperson", async () => {
+  await upload("Cold NI", 1, { unassigned: "true" });
+  await h.post(
+    "cold-calls/distribute",
+    b({ source: "Cold NI", ownerId: solo.id, days: 3 }),
+  );
+  let [row] = await bySource("Cold NI");
+  h.state.principal = solo;
+  await h.post(
+    `cold-calls/${row.id}/notes`,
+    b({ version: row.version, notes: "Asked for a brochure" }),
+  );
+  [row] = await bySource("Cold NI");
+  const done = (
+    await h.post(
+      `cold-calls/${row.id}/calls`,
+      b({
+        version: row.version,
+        outcome: "not_interested",
+        notes: "Too expensive for him",
+      }),
+    )
+  ).body;
+  assert.equal(done.returned, true);
+  assert.equal(
+    (await bySource("Cold NI")).length,
+    0,
+    "gone from the salesperson",
+  );
+  h.state.principal = owner;
+  [row] = await bySource("Cold NI");
+  assert.equal(row.ownerId, owner.id);
+  assert.equal(row.outcome, null);
+  assert.equal(row.followUpAt, null);
+  assert.ok(row.returnedAt);
+  assert.equal(
+    row.lastComment,
+    "Too expensive for him",
+    "the manager sees the feedback",
+  );
+  const managerView = await history(row.id);
+  assert.ok(
+    managerView.some(
+      (a) =>
+        a.kind === "unassigned" &&
+        a.details.reason === "not_interested" &&
+        a.details.returnedToId === owner.id,
+    ),
+  );
+  assert.ok(
+    managerView.some((a) => a.notes === "Too expensive for him" && a.previous),
+  );
+  // Handed to someone else: they see none of it.
+  await h.post(
+    "cold-calls/assign",
+    b({ ownerId: advisor.id, items: [{ id: row.id, version: row.version }] }),
+  );
+  h.state.principal = advisor;
+  [row] = await bySource("Cold NI");
+  assert.equal(row.lastComment, null);
+  assert.equal(row.returnedAt, null);
+  const fresh = (await h.get(`cold-calls/${row.id}/history`)).body;
+  assert.deepEqual(
+    fresh.history.map((a) => a.kind),
+    ["assigned"],
+  );
+  assert.equal(fresh.total, 1);
+  // Wrong number stays closed with its salesperson.
+  h.state.principal = owner;
+  await upload("Cold WN", 1, { unassigned: "true" });
+  await h.post(
+    "cold-calls/distribute",
+    b({ source: "Cold WN", ownerId: solo.id }),
+  );
+  let [wn] = await bySource("Cold WN");
+  h.state.principal = solo;
+  const r = (
+    await h.post(
+      `cold-calls/${wn.id}/calls`,
+      b({ version: wn.version, outcome: "wrong_number" }),
+    )
+  ).body;
+  assert.equal(r.returned, undefined);
+  [wn] = await bySource("Cold WN");
+  assert.equal(wn.ownerId, solo.id);
+  assert.equal(wn.outcome, "wrong_number");
+});
+
+test("a contact whose manager can no longer hand it out goes to the unassigned pool", async () => {
+  await upload("Orphan", 1, { unassigned: "true" });
+  // A Sales Admin for this request only: in the records they are a consultant.
+  h.state.principal = {
+    ...solo,
+    roles: ["property_consultant", "sales_admin"],
+    scope: "company",
+  };
+  await h.post(
+    "cold-calls/distribute",
+    b({ source: "Orphan", ownerId: advisor.id }),
+  );
+  h.state.principal = owner;
+  await expire("Orphan");
+  await runColdCallSweep(h.database);
+  const [row] = await bySource("Orphan");
+  assert.equal(row.ownerId, null);
+  assert.equal(row.returnedAt, null);
 });
 
 test("expired contacts are released on read even before the worker runs", async () => {
@@ -374,7 +514,10 @@ test("a distribution can hand out only part of a source, oldest uploads first, a
   assert.equal(done.assigned, 9);
   const rows = await bySource("Partial");
   assert.equal(rows.filter((r) => r.ownerId).length, 9);
-  assert.ok(rows.slice(-3).every((r) => r.ownerId), "older upload first");
+  assert.ok(
+    rows.slice(-3).every((r) => r.ownerId),
+    "older upload first",
+  );
   const available = (await h.get("cold-calls/options")).body.distributable.find(
     (s) => s.source === "Partial",
   ).available;

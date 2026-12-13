@@ -36,9 +36,13 @@ import {
   TEAM_MEMBER_ROLES,
   isTeamLeadRole,
 } from "../../../common/auth/company-roles.js";
-import { releaseExpiredColdCalls } from "./cold-call-expiry.js";
+import {
+  releaseExpiredColdCalls,
+  giveBackColdCalls,
+} from "./cold-call-expiry.js";
+// Unassigned, or handed back to a manager to hand out again.
 const DISTRIBUTABLE =
-  "cc.owner_user_id IS NULL AND cc.lead_id IS NULL AND coalesce(cc.outcome,'') NOT IN ('not_interested','wrong_number')";
+  "(cc.owner_user_id IS NULL OR cc.returned_at IS NOT NULL) AND cc.lead_id IS NULL AND coalesce(cc.outcome,'') NOT IN ('not_interested','wrong_number')";
 const brokerageWorkspace = (p: Principal) =>
   (p.company?.type ?? p.workspace?.company.type) === "brokerage";
 @Injectable()
@@ -234,19 +238,26 @@ export class ColdCallsService {
       payload: { coldCallId: id, kind },
     });
   }
+  /** Activity before a contact was handed back clean is for managers only. */
+  private historyWhere(p: Principal, a = "a") {
+    return this.isManager(p)
+      ? "TRUE"
+      : `NOT EXISTS(SELECT 1 FROM tenant.cold_calls hf WHERE hf.company_id=${a}.company_id AND hf.id=${a}.cold_call_id AND ${a}.created_at<=hf.history_from)`;
+  }
   async detail(p: Principal, id: string, page = 1) {
     await this.sales.access(p, "leads.read");
     return this.db.tenant(p.companyId!, async (c) => {
       const r = await this.row(c, p, id);
+      const shown = this.historyWhere(p);
       const history = (
         await c.query(
-          `SELECT a.id,a.kind,a.outcome,a.notes,a.follow_up_at AS "followUpAt",a.details,a.created_at AS "createdAt",u.name AS actor FROM tenant.cold_call_activities a LEFT JOIN tenant.users u ON u.company_id=a.company_id AND u.id=a.actor_id WHERE a.company_id=$1 AND a.cold_call_id=$2 ORDER BY a.created_at DESC,a.id DESC LIMIT 25 OFFSET $3`,
+          `SELECT a.id,a.kind,a.outcome,a.notes,a.follow_up_at AS "followUpAt",a.details,a.created_at AS "createdAt",u.name AS actor,(cc.history_from IS NOT NULL AND a.created_at<=cc.history_from) AS previous FROM tenant.cold_call_activities a JOIN tenant.cold_calls cc ON cc.company_id=a.company_id AND cc.id=a.cold_call_id LEFT JOIN tenant.users u ON u.company_id=a.company_id AND u.id=a.actor_id WHERE a.company_id=$1 AND a.cold_call_id=$2 AND ${shown} ORDER BY a.created_at DESC,a.id DESC LIMIT 25 OFFSET $3`,
           [p.companyId, id, (page - 1) * 25],
         )
       ).rows;
       const total = (
         await c.query(
-          "SELECT count(*)::int n FROM tenant.cold_call_activities WHERE company_id=$1 AND cold_call_id=$2",
+          `SELECT count(*)::int n FROM tenant.cold_call_activities a WHERE a.company_id=$1 AND a.cold_call_id=$2 AND ${shown}`,
           [p.companyId, id],
         )
       ).rows[0].n;
@@ -265,6 +276,7 @@ export class ColdCallsService {
           outcome: r.outcome,
           followUpAt: r.follow_up_at,
           lastCalledAt: r.last_called_at,
+          returnedAt: r.returned_at,
         },
         history,
         total,
@@ -340,6 +352,18 @@ export class ColdCallsService {
           b.outcome,
           due,
         );
+        // Not interested: back to the manager who handed it out, to go to
+        // someone else with a clean slate.
+        if (b.outcome === "not_interested") {
+          await giveBackColdCalls(c, p.companyId!, {
+            where: "cc.id=$5",
+            args: [id],
+            reason: "not_interested",
+            actorId: p.id,
+            clean: true,
+          });
+          return { id, version: r.version + 2, returned: true };
+        }
         return { id, version: r.version + 1 };
       },
     );
@@ -430,12 +454,13 @@ export class ColdCallsService {
           const permanent = this.isManager(p);
           if (
             r.owner_user_id === b.ownerId &&
-            !(permanent && r.assignment_expires_at)
+            !(permanent && r.assignment_expires_at) &&
+            !r.returned_at
           )
             continue;
           await c.query(
-            "UPDATE tenant.cold_calls SET owner_user_id=$3,assignment_expires_at=CASE WHEN $4::boolean THEN NULL ELSE assignment_expires_at END,version=version+1,updated_at=now() WHERE company_id=$1 AND id=$2",
-            [p.companyId, item.id, b.ownerId, permanent],
+            "UPDATE tenant.cold_calls SET owner_user_id=$3,assignment_expires_at=CASE WHEN $4::boolean THEN NULL ELSE assignment_expires_at END,distributed_by=CASE WHEN $4::boolean THEN $5::uuid ELSE distributed_by END,returned_at=NULL,version=version+1,updated_at=now() WHERE company_id=$1 AND id=$2",
+            [p.companyId, item.id, b.ownerId, permanent, p.id],
           );
           const names = (
             await c.query(
@@ -547,7 +572,7 @@ export class ColdCallsService {
                JOIN (SELECT owner_id,row_number() OVER (ORDER BY random()) AS n FROM unnest($3::uuid[]) AS owner_id) o
                  ON o.n = ((l.n-1) % cardinality($3::uuid[])) + 1
              ), given AS (
-               UPDATE tenant.cold_calls cc SET owner_user_id=d.owner_id,assignment_expires_at=now()+make_interval(days=>$4),version=cc.version+1,updated_at=now()
+               UPDATE tenant.cold_calls cc SET owner_user_id=d.owner_id,assignment_expires_at=now()+make_interval(days=>$4),distributed_by=$5,returned_at=NULL,version=cc.version+1,updated_at=now()
                FROM dealt d WHERE cc.company_id=$1 AND cc.id=d.id RETURNING cc.id,cc.owner_user_id,cc.assignment_expires_at
              ), logged AS (
                INSERT INTO tenant.cold_call_activities(company_id,cold_call_id,actor_id,kind,details)
@@ -621,7 +646,7 @@ export class ColdCallsService {
           this.check(r, item.version);
           if (!r.owner_user_id) continue;
           await c.query(
-            "UPDATE tenant.cold_calls SET owner_user_id=NULL,assignment_expires_at=NULL,version=version+1,updated_at=now() WHERE company_id=$1 AND id=$2",
+            "UPDATE tenant.cold_calls SET owner_user_id=NULL,assignment_expires_at=NULL,returned_at=NULL,version=version+1,updated_at=now() WHERE company_id=$1 AND id=$2",
             [p.companyId, item.id],
           );
           const previous = (
@@ -654,11 +679,12 @@ export class ColdCallsService {
       }
       if (q.teamId)
         base.push(teamOwnerWhere(args, q.teamId, "cc.owner_user_id"));
-      if (q.assignment) base.push("cc.owner_user_id IS NULL");
+      if (q.assignment === "unassigned") base.push("cc.owner_user_id IS NULL");
+      if (q.assignment === "returned") base.push("cc.returned_at IS NOT NULL");
       const baseSql = base.join(" AND ");
       const summary = (
         await c.query(
-          `SELECT count(*) FILTER(WHERE cc.lead_id IS NULL AND coalesce(cc.outcome,'') NOT IN ('not_interested','wrong_number'))::int AS open,count(*) FILTER(WHERE cc.lead_id IS NULL AND cc.follow_up_at<=now())::int AS due,count(*) FILTER(WHERE cc.lead_id IS NULL AND (cc.follow_up_at AT TIME ZONE 'Africa/Cairo')::date=(now() AT TIME ZONE 'Africa/Cairo')::date)::int AS today,count(*) FILTER(WHERE cc.lead_id IS NULL AND (cc.follow_up_at AT TIME ZONE 'Africa/Cairo')::date>(now() AT TIME ZONE 'Africa/Cairo')::date)::int AS upcoming FROM tenant.cold_calls cc WHERE ${baseSql}`,
+          `SELECT count(*) FILTER(WHERE cc.lead_id IS NULL AND coalesce(cc.outcome,'') NOT IN ('not_interested','wrong_number'))::int AS open,count(*) FILTER(WHERE cc.lead_id IS NULL AND cc.follow_up_at<=now())::int AS due,count(*) FILTER(WHERE cc.lead_id IS NULL AND (cc.follow_up_at AT TIME ZONE 'Africa/Cairo')::date=(now() AT TIME ZONE 'Africa/Cairo')::date)::int AS today,count(*) FILTER(WHERE cc.lead_id IS NULL AND (cc.follow_up_at AT TIME ZONE 'Africa/Cairo')::date>(now() AT TIME ZONE 'Africa/Cairo')::date)::int AS upcoming,count(*) FILTER(WHERE cc.returned_at IS NOT NULL)::int AS returned FROM tenant.cold_calls cc WHERE ${baseSql}`,
           args,
         )
       ).rows[0];
@@ -716,8 +742,8 @@ export class ColdCallsService {
         ).rows[0].n;
       const items = (
         await c.query(
-          `SELECT cc.id,cc.name,cc.phone,cc.source,cc.project,cc.owner_user_id AS "ownerId",u.name AS owner,cc.assignment_expires_at AS "assignmentExpiresAt",cc.lead_id AS "leadId",cc.pipeline_status AS "pipelineStatus",cc.version,cc.created_at AS "createdAt",cc.outcome,cc.last_called_at AS "lastCalledAt",cc.follow_up_at AS "followUpAt",(cc.follow_up_at<=now() AND cc.lead_id IS NULL) AS "callbackDue",l.owner_user_id AS "leadOwnerId",lc.notes AS "lastComment",lc.created_at AS "lastCommentAt",lc.actor AS "lastCommentBy" FROM tenant.cold_calls cc LEFT JOIN tenant.users u ON u.company_id=cc.company_id AND u.id=cc.owner_user_id LEFT JOIN tenant.leads l ON l.company_id=cc.company_id AND l.id=cc.lead_id
-           LEFT JOIN LATERAL (SELECT a.notes,a.created_at,au.name AS actor FROM tenant.cold_call_activities a LEFT JOIN tenant.users au ON au.company_id=a.company_id AND au.id=a.actor_id WHERE a.company_id=cc.company_id AND a.cold_call_id=cc.id AND a.notes<>'' ORDER BY a.created_at DESC,a.id DESC LIMIT 1) lc ON true
+          `SELECT cc.id,cc.name,cc.phone,cc.source,cc.project,cc.owner_user_id AS "ownerId",u.name AS owner,cc.assignment_expires_at AS "assignmentExpiresAt",cc.lead_id AS "leadId",cc.pipeline_status AS "pipelineStatus",cc.version,cc.created_at AS "createdAt",cc.outcome,cc.last_called_at AS "lastCalledAt",cc.follow_up_at AS "followUpAt",cc.returned_at AS "returnedAt",(cc.follow_up_at<=now() AND cc.lead_id IS NULL) AS "callbackDue",l.owner_user_id AS "leadOwnerId",lc.notes AS "lastComment",lc.created_at AS "lastCommentAt",lc.actor AS "lastCommentBy" FROM tenant.cold_calls cc LEFT JOIN tenant.users u ON u.company_id=cc.company_id AND u.id=cc.owner_user_id LEFT JOIN tenant.leads l ON l.company_id=cc.company_id AND l.id=cc.lead_id
+           LEFT JOIN LATERAL (SELECT a.notes,a.created_at,au.name AS actor FROM tenant.cold_call_activities a LEFT JOIN tenant.users au ON au.company_id=a.company_id AND au.id=a.actor_id WHERE a.company_id=cc.company_id AND a.cold_call_id=cc.id AND a.notes<>'' AND ${this.historyWhere(p)} ORDER BY a.created_at DESC,a.id DESC LIMIT 1) lc ON true
            WHERE ${sql} ORDER BY (cc.follow_up_at IS NOT NULL AND cc.lead_id IS NULL) DESC,cc.follow_up_at ASC NULLS LAST,cc.created_at DESC,cc.id LIMIT $${args.length + 1} OFFSET $${args.length + 2}`,
           [...args, q.limit, (q.page - 1) * q.limit],
         )
@@ -816,7 +842,7 @@ export class ColdCallsService {
           );
         for (const r of valid)
           await c.query(
-            "INSERT INTO tenant.cold_calls(company_id,name,phone,owner_user_id,created_by,source,project) VALUES($1,$2,$3,$4,$5,$6,$7)",
+            "INSERT INTO tenant.cold_calls(company_id,name,phone,owner_user_id,created_by,source,project,distributed_by) VALUES($1,$2,$3,$4,$5,$6,$7,CASE WHEN $4::uuid IS NULL THEN NULL ELSE $5::uuid END)",
             [
               p.companyId,
               r.name,
@@ -905,7 +931,7 @@ export class ColdCallsService {
       const scope = await this.scope(c, p);
       return (
         await c.query(
-          `SELECT cc.id,cc.name,cc.phone,cc.owner_user_id,u.name AS owner_name,cc.pipeline_status,cc.version,cc.updated_at,(SELECT a.notes FROM tenant.cold_call_activities a WHERE a.company_id=cc.company_id AND a.cold_call_id=cc.id AND coalesce(btrim(a.notes),'')<>'' ORDER BY a.created_at DESC,a.id DESC LIMIT 1) AS last_comment FROM tenant.cold_calls cc LEFT JOIN tenant.users u ON u.company_id=cc.company_id AND u.id=cc.owner_user_id WHERE cc.company_id=$1 AND ${scope.sql} AND cc.pipeline_status IS NOT NULL AND cc.lead_id IS NULL ORDER BY cc.updated_at DESC LIMIT 300`,
+          `SELECT cc.id,cc.name,cc.phone,cc.owner_user_id,u.name AS owner_name,cc.pipeline_status,cc.version,cc.updated_at,(SELECT a.notes FROM tenant.cold_call_activities a WHERE a.company_id=cc.company_id AND a.cold_call_id=cc.id AND coalesce(btrim(a.notes),'')<>'' AND ${this.historyWhere(p)} ORDER BY a.created_at DESC,a.id DESC LIMIT 1) AS last_comment FROM tenant.cold_calls cc LEFT JOIN tenant.users u ON u.company_id=cc.company_id AND u.id=cc.owner_user_id WHERE cc.company_id=$1 AND ${scope.sql} AND cc.pipeline_status IS NOT NULL AND cc.lead_id IS NULL ORDER BY cc.updated_at DESC LIMIT 300`,
           scope.args,
         )
       ).rows;

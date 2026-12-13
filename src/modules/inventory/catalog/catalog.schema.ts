@@ -172,6 +172,12 @@ export const querySchema = z
     type: z.string().max(30).optional(),
     listing: z.enum(["primary", "resale", "rental"]).optional(),
     bedrooms: z.coerce.number().int().min(0).max(100).optional(),
+    /** Unit price range, in whole EGP. */
+    priceMin: z.coerce.number().int().min(0).max(100_000_000_000).optional(),
+    priceMax: z.coerce.number().int().min(0).max(100_000_000_000).optional(),
+    finishing: z
+      .enum(["fully_finished", "semi_finished", "core_and_shell", "furnished"])
+      .optional(),
     filter: z
       .enum(["all", "top", "verified", "favorites"])
       .default("all"),
