@@ -1069,9 +1069,19 @@ export class AttendanceService {
             if (r.missingCheckout) target.missingCheckout++;
           }
         }
+        // The status filter narrows the rows; the summary still counts them all.
+        const shown = q.status
+          ? items.filter((r) =>
+              q.status === "signed_in"
+                ? r.status === "present" || r.status === "late"
+                : q.status === "late"
+                  ? r.status === "late"
+                  : r.status === "scheduled" || r.status === "absent",
+            )
+          : items;
         return {
-          items: items.slice((q.page - 1) * q.limit, q.page * q.limit),
-          total: items.length,
+          items: shown.slice((q.page - 1) * q.limit, q.page * q.limit),
+          total: shown.length,
           page: q.page,
           limit: q.limit,
           summary,
