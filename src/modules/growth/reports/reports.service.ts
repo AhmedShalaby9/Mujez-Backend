@@ -9,6 +9,7 @@ import {
   BROKERAGE_LEAD_STATUSES,
 } from "../../sales/leads/leads.dto.js";
 import { recordTenantEvent } from "../../../infrastructure/outbox/domain-events.js";
+import { renderCompanyReportPdf } from "./report-pdf.js";
 import type { ReportQuery, ReportExport } from "./reports.dto.js";
 export function reportStart(today: string, period: string) {
   const [year, month] = today.split("-").map(Number);
@@ -356,6 +357,57 @@ export class CompanyReportsService {
         return {
           fileName: "mujez-report-" + data.from + "-" + data.to + ".csv",
           content,
+        };
+      },
+    );
+  }
+  async exportPdf(p: Principal, b: ReportExport) {
+    await this.sales.access(p, "reports.read");
+    // Fetched before entering the tenant transaction below: platform and
+    // tenant data live in separate connection pools, and nesting one inside
+    // the other's callback is both poor practice and (in the single-queue
+    // test harness) a deadlock.
+    const company = await this.db.platform((pc) =>
+      pc.query<{ en: string }>(
+        "SELECT name->>'en' AS en FROM platform.companies WHERE id=$1",
+        [p.companyId],
+      ),
+    );
+    return this.sales.write(
+      p,
+      "reports.export",
+      "reports.export.pdf",
+      b,
+      async (c) => {
+        const data = await this.read(
+          c,
+          p.companyId!,
+          b.period,
+          b.segment,
+          ...reportAccess(p),
+        );
+        const pdf = await renderCompanyReportPdf(
+          data,
+          company.rows[0]?.en ?? "Mujez CRM",
+        );
+        await recordTenantEvent(c, {
+          companyId: p.companyId!,
+          actorId: p.id,
+          action: "report.exported",
+          resourceType: "report",
+          resourceId: p.companyId!,
+          after: {
+            period: b.period,
+            from: data.from,
+            to: data.to,
+            segment: b.segment ?? "all",
+            format: "pdf",
+          },
+          payload: { period: b.period, format: "pdf" },
+        });
+        return {
+          fileName: "mujez-report-" + data.from + "-" + data.to + ".pdf",
+          content: pdf.toString("base64"),
         };
       },
     );

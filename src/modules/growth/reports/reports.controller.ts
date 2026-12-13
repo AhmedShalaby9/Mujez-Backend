@@ -17,6 +17,12 @@ export class CompanyReportsController {
   ) {
     return this.s.export(r.principal, b);
   }
+  @Post("export-pdf") @RequireAccess(["company_admin"], "reports.export") exportPdf(
+    @Req() r: AuthRequest,
+    @Body() b: ReportExport,
+  ) {
+    return this.s.exportPdf(r.principal, b);
+  }
 }
 @RequireAccess(["company_admin", "company_user"])
 @Controller("api/v1/company-overview")
