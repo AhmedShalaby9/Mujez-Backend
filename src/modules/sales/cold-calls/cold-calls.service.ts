@@ -905,7 +905,7 @@ export class ColdCallsService {
       const scope = await this.scope(c, p);
       return (
         await c.query(
-          `SELECT cc.id,cc.name,cc.phone,cc.owner_user_id,u.name AS owner_name,cc.pipeline_status,cc.version,cc.updated_at FROM tenant.cold_calls cc LEFT JOIN tenant.users u ON u.company_id=cc.company_id AND u.id=cc.owner_user_id WHERE cc.company_id=$1 AND ${scope.sql} AND cc.pipeline_status IS NOT NULL AND cc.lead_id IS NULL ORDER BY cc.updated_at DESC LIMIT 300`,
+          `SELECT cc.id,cc.name,cc.phone,cc.owner_user_id,u.name AS owner_name,cc.pipeline_status,cc.version,cc.updated_at,(SELECT a.notes FROM tenant.cold_call_activities a WHERE a.company_id=cc.company_id AND a.cold_call_id=cc.id AND coalesce(btrim(a.notes),'')<>'' ORDER BY a.created_at DESC,a.id DESC LIMIT 1) AS last_comment FROM tenant.cold_calls cc LEFT JOIN tenant.users u ON u.company_id=cc.company_id AND u.id=cc.owner_user_id WHERE cc.company_id=$1 AND ${scope.sql} AND cc.pipeline_status IS NOT NULL AND cc.lead_id IS NULL ORDER BY cc.updated_at DESC LIMIT 300`,
           scope.args,
         )
       ).rows;

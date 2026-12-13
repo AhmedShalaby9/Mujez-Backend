@@ -196,6 +196,16 @@ test("pipeline-status places a cold call on the board as a brokerage stage, with
     )
   ).body;
   assert.equal(moved.pipelineStatus, "hot_case");
+  // The board shows each card's latest comment.
+  await h.db.query(
+    "INSERT INTO tenant.cold_call_activities(company_id,cold_call_id,actor_id,kind,notes) VALUES($1,$2,$3,'note','Wants a 3BR in Zayed')",
+    [p.companyId, rows[0].id, p.id],
+  );
+  assert.equal(
+    (await h.get("pipeline")).body.items.find((x) => x.kind === "cold_call")
+      .lastComment,
+    "Wants a 3BR in Zayed",
+  );
   await h.post(
     "cold-calls/" + rows[0].id + "/pipeline-status",
     b({ ...req, requestId: randomUUID(), version: 2, status: "hot_case" }),
