@@ -40,10 +40,14 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          META_APP_SECRET: ${{ secrets.META_APP_SECRET }}
+          META_WEBHOOK_VERIFY_TOKEN: ${{ secrets.META_WEBHOOK_VERIFY_TOKEN }}
         run: |
           incoming="/tmp/mujez-backend-$RELEASE_ID"
           printf 'GEMINI_API_KEY=%s\n' "$GEMINI_API_KEY" > "$RUNNER_TEMP/gemini.env"
           printf 'R2_ENDPOINT=https://f501a67ac149c8fe3f2cc57c530f3821.r2.cloudflarestorage.com\nR2_BUCKET=mujez-production\nR2_PUBLIC_BASE_URL=https://pub-bedeef9568814a92b1400ef85d520d20.r2.dev\nR2_ACCESS_KEY_ID=%s\nR2_SECRET_ACCESS_KEY=%s\n' "$R2_ACCESS_KEY_ID" "$R2_SECRET_ACCESS_KEY" >> "$RUNNER_TEMP/gemini.env"
+          if [[ -n "${META_APP_SECRET:-}" ]]; then printf 'META_APP_SECRET=%s\n' "$META_APP_SECRET" >> "$RUNNER_TEMP/gemini.env"; fi
+          if [[ -n "${META_WEBHOOK_VERIFY_TOKEN:-}" ]]; then printf 'META_WEBHOOK_VERIFY_TOKEN=%s\n' "$META_WEBHOOK_VERIFY_TOKEN" >> "$RUNNER_TEMP/gemini.env"; fi
           tar --exclude='./node_modules' --exclude='./.git' -czf "$RUNNER_TEMP/source.tar.gz" .
           ssh staging-actions "install -d -m 700 $incoming"
           scp "$RUNNER_TEMP/source.tar.gz" "$RUNNER_TEMP/gemini.env" deploy/production/deploy.sh "staging-actions:$incoming/"
