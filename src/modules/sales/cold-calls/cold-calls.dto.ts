@@ -30,7 +30,7 @@ export const CALL_OUTCOMES = [
 ] as const;
 export class ColdQuery {
   @IsOptional()
-  @IsIn(["unassigned"])
+  @IsIn(["unassigned", "returned"])
   @ApiPropertyOptional()
   assignment?: string;
   @IsOptional() @IsIn(["mine", "all"]) @ApiPropertyOptional() view?: string;
