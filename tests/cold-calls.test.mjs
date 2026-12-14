@@ -402,6 +402,8 @@ test("a company can require a comment to mark a cold call as Potential; it is sa
   let options = (await h.get("cold-calls/options")).body;
   assert.deepEqual(options.settings, {
     potentialCommentRequired: false,
+    pullEnabled: false,
+    pullBatchSize: 40,
     version: 0,
   });
   assert.equal(options.canConfigure, true);
@@ -424,7 +426,12 @@ test("a company can require a comment to mark a cold call as Potential; it is sa
       b({ potentialCommentRequired: true, version: 0 }),
     )
   ).body;
-  assert.deepEqual(on, { potentialCommentRequired: true, version: 1 });
+  assert.deepEqual(on, {
+    potentialCommentRequired: true,
+    pullEnabled: false,
+    pullBatchSize: 40,
+    version: 1,
+  });
   await h.post(
     "cold-calls/settings",
     b({ potentialCommentRequired: false, version: 0 }),
@@ -458,6 +465,8 @@ test("a company can require a comment to mark a cold call as Potential; it is sa
   options = (await h.get("cold-calls/options")).body;
   assert.deepEqual(options.settings, {
     potentialCommentRequired: false,
+    pullEnabled: false,
+    pullBatchSize: 40,
     version: 2,
   });
 });

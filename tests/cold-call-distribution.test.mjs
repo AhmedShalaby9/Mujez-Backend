@@ -530,3 +530,107 @@ test("a distribution can hand out only part of a source, oldest uploads first, a
   ).body;
   assert.equal(rest.assigned, 4);
 });
+
+test("team members pull batches from their Team Leader's queue, and only after calling their last batch", async () => {
+  // A team of its own, so the queue holds only this test's contacts.
+  h.state.principal = owner;
+  let pullLead = await employee("PullLead", "expert");
+  const m1 = await employee("PullOne", "property_advisor");
+  const m2 = await employee("PullTwo", "senior");
+  const pullTeam = (
+    await h.post("team/groups", {
+      name: "Pull team",
+      leadUserId: pullLead.id,
+      memberUserIds: [pullLead.id, m1.id, m2.id],
+    })
+  ).body;
+  pullLead = await profile(pullLead.email);
+  await upload("Pull queue", 25, { unassigned: "true" });
+  await h.post(
+    "cold-calls/distribute",
+    b({ source: "Pull queue", teamId: pullTeam.id, split: "leader", days: 5 }),
+  );
+  const status = async (who) => {
+    h.state.principal = who;
+    return (await h.get("cold-calls/pull")).body;
+  };
+  // Off by default: nobody pulls.
+  let s = await status(m1);
+  assert.equal(s.enabled, false);
+  assert.equal(s.canPull, false);
+  assert.equal(s.reason, "off");
+  await h.post("cold-calls/pull", b({}), 409);
+  // The admin turns it on with batches of 10; the Potential rule is untouched.
+  h.state.principal = owner;
+  const version = (await h.get("cold-calls/options")).body.settings.version;
+  const saved = (
+    await h.post(
+      "cold-calls/settings",
+      b({ pullEnabled: true, pullBatchSize: 10, version }),
+    )
+  ).body;
+  assert.equal(saved.pullEnabled, true);
+  assert.equal(saved.pullBatchSize, 10);
+  assert.equal(saved.potentialCommentRequired, false);
+  s = await status(m1);
+  assert.deepEqual(
+    [s.canPull, s.available, s.batchSize, s.leader.name],
+    [true, 25, 10, "PullLead"],
+  );
+  // The leader and people outside a team don't pull.
+  assert.equal((await status(pullLead)).reason, "leader");
+  assert.equal((await status(solo)).reason, "no_team");
+  h.state.principal = m1;
+  const first = (await h.post("cold-calls/pull", b({}))).body;
+  assert.equal(first.pulled, 10);
+  const mine = (await list("&view=mine")).filter(
+    (r) => r.source === "Pull queue",
+  );
+  assert.equal(mine.length, 10);
+  // The period from the distribution carries over.
+  assert.ok(mine.every((r) => r.assignmentExpiresAt));
+  const [entry] = await history(mine[0].id);
+  assert.equal(entry.kind, "assigned");
+  assert.equal(entry.details.pulled, true);
+  assert.equal(entry.details.previousOwnerName, "PullLead");
+  // Not again until each of them has a logged call.
+  s = await status(m1);
+  assert.deepEqual(
+    [s.canPull, s.reason, s.pending, s.lastBatch],
+    [false, "finish_batch", 10, 10],
+  );
+  const blocked = (await h.post("cold-calls/pull", b({}), 409)).body;
+  assert.equal(blocked.code, "pull_finish_batch");
+  for (const r of mine)
+    await h.post(
+      `cold-calls/${r.id}/calls`,
+      b({ version: r.version, outcome: "no_answer" }),
+    );
+  assert.equal((await status(m1)).canPull, true);
+  // A teammate pulls the next ten; the last pull takes what is left.
+  h.state.principal = m2;
+  assert.equal((await h.post("cold-calls/pull", b({}))).body.pulled, 10);
+  h.state.principal = m1;
+  assert.equal((await h.post("cold-calls/pull", b({}))).body.pulled, 5);
+  const left = (await list()).filter(
+    (r) => r.source === "Pull queue" && r.ownerId === pullLead.id,
+  );
+  assert.equal(left.length, 0);
+  h.state.principal = m2;
+  const mineTwo = (await list("&view=mine")).filter(
+    (r) => r.source === "Pull queue",
+  );
+  for (const r of mineTwo)
+    await h.post(
+      `cold-calls/${r.id}/calls`,
+      b({ version: r.version, outcome: "busy" }),
+    );
+  s = await status(m2);
+  assert.deepEqual([s.canPull, s.reason], [false, "empty"]);
+  // Turn it back off for the other tests.
+  h.state.principal = owner;
+  await h.post(
+    "cold-calls/settings",
+    b({ pullEnabled: false, version: saved.version }),
+  );
+});
