@@ -43,7 +43,7 @@ import {
 } from "./cold-call-expiry.js";
 // Unassigned, or handed back to a manager to hand out again.
 const DISTRIBUTABLE =
-  "(cc.owner_user_id IS NULL OR cc.returned_at IS NOT NULL) AND cc.lead_id IS NULL AND coalesce(cc.outcome,'') NOT IN ('not_interested','wrong_number')";
+  "(cc.owner_user_id IS NULL OR cc.returned_at IS NOT NULL) AND cc.lead_id IS NULL AND coalesce(cc.outcome,'') NOT IN ('not_interested','closed_outside','wrong_number')";
 /** The shortest comment that counts when one is required. */
 export const POTENTIAL_COMMENT_MIN = 5;
 const brokerageWorkspace = (p: Principal) =>
@@ -529,7 +529,11 @@ export class ColdCallsService {
       async (c) => {
         const r = await this.row(c, p, id, true);
         this.check(r, b.version);
-        const terminal = ["not_interested", "wrong_number"].includes(b.outcome);
+        const terminal = [
+          "not_interested",
+          "closed_outside",
+          "wrong_number",
+        ].includes(b.outcome);
         if (terminal && b.followUpAt)
           throw new BadRequestException(
             "Closed call outcomes cannot have a callback",
@@ -601,7 +605,9 @@ export class ColdCallsService {
         const r = await this.row(c, p, id, true);
         this.check(r, b.version);
         if (
-          ["not_interested", "wrong_number"].includes(r.outcome) &&
+          ["not_interested", "closed_outside", "wrong_number"].includes(
+            r.outcome,
+          ) &&
           b.followUpAt
         )
           throw new BadRequestException(
@@ -888,7 +894,7 @@ export class ColdCallsService {
       const baseSql = base.join(" AND ");
       const summary = (
         await c.query(
-          `SELECT count(*) FILTER(WHERE cc.lead_id IS NULL AND coalesce(cc.outcome,'') NOT IN ('not_interested','wrong_number'))::int AS open,count(*) FILTER(WHERE cc.lead_id IS NULL AND cc.follow_up_at<=now())::int AS due,count(*) FILTER(WHERE cc.lead_id IS NULL AND (cc.follow_up_at AT TIME ZONE 'Africa/Cairo')::date=(now() AT TIME ZONE 'Africa/Cairo')::date)::int AS today,count(*) FILTER(WHERE cc.lead_id IS NULL AND (cc.follow_up_at AT TIME ZONE 'Africa/Cairo')::date>(now() AT TIME ZONE 'Africa/Cairo')::date)::int AS upcoming,count(*) FILTER(WHERE cc.returned_at IS NOT NULL)::int AS returned FROM tenant.cold_calls cc WHERE ${baseSql}`,
+          `SELECT count(*) FILTER(WHERE cc.lead_id IS NULL AND coalesce(cc.outcome,'') NOT IN ('not_interested','closed_outside','wrong_number'))::int AS open,count(*) FILTER(WHERE cc.lead_id IS NULL AND cc.follow_up_at<=now())::int AS due,count(*) FILTER(WHERE cc.lead_id IS NULL AND (cc.follow_up_at AT TIME ZONE 'Africa/Cairo')::date=(now() AT TIME ZONE 'Africa/Cairo')::date)::int AS today,count(*) FILTER(WHERE cc.lead_id IS NULL AND (cc.follow_up_at AT TIME ZONE 'Africa/Cairo')::date>(now() AT TIME ZONE 'Africa/Cairo')::date)::int AS upcoming,count(*) FILTER(WHERE cc.returned_at IS NOT NULL)::int AS returned FROM tenant.cold_calls cc WHERE ${baseSql}`,
           args,
         )
       ).rows[0];
@@ -916,9 +922,9 @@ export class ColdCallsService {
             : q.status === "pipeline"
               ? "cc.pipeline_status IS NOT NULL"
               : q.status === "closed"
-                ? "cc.lead_id IS NULL AND cc.outcome IN ('not_interested','wrong_number')"
+                ? "cc.lead_id IS NULL AND cc.outcome IN ('not_interested','closed_outside','wrong_number')"
                 : q.status === "open"
-                  ? "cc.lead_id IS NULL AND coalesce(cc.outcome,'') NOT IN ('not_interested','wrong_number')"
+                  ? "cc.lead_id IS NULL AND coalesce(cc.outcome,'') NOT IN ('not_interested','closed_outside','wrong_number')"
                   : "cc.lead_id IS NULL",
         );
       if (q.outcome) {
@@ -957,7 +963,9 @@ export class ColdCallsService {
           !r.leadId &&
           !r.pipelineStatus &&
           !!r.ownerId &&
-          !["wrong_number", "not_interested"].includes(r.outcome) &&
+          !["wrong_number", "not_interested", "closed_outside"].includes(
+            r.outcome,
+          ) &&
           canSee(p, r.ownerId),
         canOpenLead: !!r.leadId && canSee(p, r.leadOwnerId),
       }));
@@ -1100,7 +1108,11 @@ export class ColdCallsService {
           throw new ForbiddenException(
             "Only the assigned salesperson can move this contact",
           );
-        if (["not_interested", "wrong_number"].includes(row.outcome))
+        if (
+          ["not_interested", "closed_outside", "wrong_number"].includes(
+            row.outcome,
+          )
+        )
           throw new ConflictException(
             "Record a new open call outcome before moving this contact onto the pipeline",
           );

@@ -26,6 +26,7 @@ export const CALL_OUTCOMES = [
   "switched_off",
   "wrong_number",
   "not_interested",
+  "closed_outside",
   "interested",
   "callback",
 ] as const;
