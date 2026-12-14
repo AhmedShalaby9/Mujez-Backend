@@ -58,7 +58,8 @@ export class PublicSiteService {
   }
   async request(b: DemoRequestInput) {
     const phone = b.phone.replace(/[ ()-]/g, "");
-    if (!/^\+?\d{8,15}$/.test(phone))
+    // Any country; only a cap so nothing absurd is stored.
+    if (!/^\+?\d{2,20}$/.test(phone))
       throw new BadRequestException("Enter a valid phone number");
     const normalized = {
       fullName: b.fullName,
