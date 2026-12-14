@@ -142,8 +142,22 @@ export class ColdPipelineStatus extends SalesRequest {
   @ApiPropertyOptional()
   comment?: string;
 }
+/** A request with nothing but its idempotency key. */
+export class ColdVersionless extends SalesRequest {}
+/** Only the settings sent change. */
 export class ColdSettings extends SalesRequest {
-  @IsBoolean() @ApiProperty() potentialCommentRequired!: boolean;
+  @IsOptional()
+  @IsBoolean()
+  @ApiPropertyOptional()
+  potentialCommentRequired?: boolean;
+  /** Team members pull batches from their Team Leader. */
+  @IsOptional() @IsBoolean() @ApiPropertyOptional() pullEnabled?: boolean;
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(500)
+  @ApiPropertyOptional()
+  pullBatchSize?: number;
   @IsInt() @Min(0) @ApiProperty() version!: number;
 }
 

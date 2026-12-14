@@ -33,6 +33,7 @@ import {
   ColdPreview,
   ColdPipelineStatus,
   ColdSettings,
+  ColdVersionless,
   ColdCallLog,
   ColdNote,
   ColdFollowUp,
@@ -49,6 +50,14 @@ export class ColdCallsController {
   }
   @Get("options") options(@Req() r: AuthRequest) {
     return this.s.options(r.principal);
+  }
+  @Get("pull") pullStatus(@Req() r: AuthRequest) {
+    return this.s.pullStatus(r.principal);
+  }
+  @Post("pull")
+  @RequireAccess(["company_admin", "company_user"], "leads.manage")
+  pull(@Req() r: AuthRequest, @Body() b: ColdVersionless) {
+    return this.s.pull(r.principal, b);
   }
   @Post("settings")
   @RequireAccess(["company_admin", "company_user"], "leads.manage")
