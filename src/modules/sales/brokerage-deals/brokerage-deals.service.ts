@@ -91,16 +91,15 @@ function validateDeal(b: DealInput) {
       throw new BadRequestException(`${key} must be a date`);
   if (b.details["tenPercentDate"] && !validDate(b.details["tenPercentDate"]))
     throw new BadRequestException("10% date must be a date");
-  for (const key of [
-    "area",
-    "deliveryYears",
-    "paymentPlanYears",
-    "reservationPrice",
-  ]) {
+  for (const key of ["area", "paymentPlanYears", "reservationPrice"]) {
     const value = Number(b.details[key]);
     if (!Number.isFinite(value) || value <= 0)
       throw new BadRequestException(`${key} must be positive`);
   }
+  // 0 years means the unit is ready to move into.
+  const delivery = Number(b.details["deliveryYears"]);
+  if (!Number.isFinite(delivery) || delivery < 0)
+    throw new BadRequestException("deliveryYears must be 0 or more");
   const dp = Number(b.details["downPaymentPercent"]);
   if (!Number.isFinite(dp) || dp < 0 || dp > 100)
     throw new BadRequestException("Down payment must be 0–100%");
