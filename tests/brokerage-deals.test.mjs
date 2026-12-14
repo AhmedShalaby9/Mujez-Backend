@@ -577,3 +577,47 @@ test("0 delivery years means ready to move, and a client number from any country
     400,
   );
 });
+test("an inventory project can be tied to a developer chosen from the company's list", async () => {
+  h.state.principal = owner;
+  const made = (
+    await h.post("projects", {
+      requestId: randomUUID(),
+      code: "PICKDEV",
+      name: "Picked developer project",
+      developer: "anything typed",
+      developerId: developer.id,
+      location: "New Capital",
+      segment: "res",
+    })
+  ).body;
+  assert.equal(made.developerId, developer.id);
+  const current = (await h.get("brokerage/developers")).body.find(
+    (d) => d.id === developer.id,
+  );
+  assert.equal(
+    made.developer.en,
+    current.name,
+    "the chosen developer's own name",
+  );
+  // The deal form lists it under that developer.
+  const options = (await h.get("brokerage/deals/options")).body;
+  assert.ok(
+    options.projects.some(
+      (p) => p.id === made.id && p.developerId === developer.id,
+    ),
+  );
+  // An unknown developer is refused; the typed name alone still works as before.
+  await h.post(
+    "projects",
+    {
+      requestId: randomUUID(),
+      code: "BADDEV",
+      name: "Bad developer project",
+      developer: "Developer A",
+      developerId: randomUUID(),
+      location: "Cairo",
+      segment: "res",
+    },
+    400,
+  );
+});

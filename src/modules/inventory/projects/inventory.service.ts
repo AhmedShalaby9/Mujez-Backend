@@ -61,6 +61,7 @@ function projectDto(p: any) {
     code: p.code,
     name: p.name,
     developer: p.developer,
+    developerId: p.brokerage_developer_id ?? null,
     location: p.location,
     segment: p.segment,
     version: p.version,
@@ -97,9 +98,21 @@ export class InventoryService {
     c: PoolClient,
     p: Principal,
     developer: string,
+    developerId?: string,
   ) {
     if ((p.company?.type ?? p.workspace?.company.type) !== "brokerage")
       return null;
+    // Chosen from the company's developers: tie the project to exactly that one.
+    if (developerId) {
+      const chosen = (
+        await c.query(
+          "SELECT id FROM tenant.brokerage_developers WHERE company_id=$1 AND id=$2 AND archived_at IS NULL",
+          [p.companyId, developerId],
+        )
+      ).rows[0];
+      if (!chosen) throw new BadRequestException("Choose a company developer");
+      return chosen.id as string;
+    }
     await c.query(
       "INSERT INTO tenant.brokerage_developers(company_id,name) VALUES($1,$2) ON CONFLICT DO NOTHING",
       [p.companyId, developer.trim()],
@@ -111,6 +124,23 @@ export class InventoryService {
       )
     ).rows[0];
     return row.id as string;
+  }
+  /** The linked developer's own name, so the project shows what was chosen. */
+  private async developerName(
+    c: PoolClient,
+    p: Principal,
+    developerId: string | null,
+    fallback: string,
+  ) {
+    if (!developerId) return fallback;
+    return (
+      (
+        await c.query(
+          "SELECT name FROM tenant.brokerage_developers WHERE company_id=$1 AND id=$2",
+          [p.companyId, developerId],
+        )
+      ).rows[0]?.name ?? fallback
+    );
   }
   async row(c: PoolClient, p: Principal, table: string, id: string) {
     if (table === "units") await expireUnitReservations(c, p.companyId!, id);
@@ -305,7 +335,12 @@ export class InventoryService {
     this.brokerageProjectOwner(p);
     return this.mutate(p, "projects.manage", "project.create", b, async (c) => {
       await this.quota(c, p, "projects");
-      const developerId = await this.brokerageDeveloper(c, p, b.developer);
+      const developerId = await this.brokerageDeveloper(
+        c,
+        p,
+        b.developer,
+        b.developerId,
+      );
       const row = (
         await c.query(
           "INSERT INTO tenant.projects(company_id,code,name,developer,location,segment,brokerage_developer_id) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING *",
@@ -313,7 +348,10 @@ export class InventoryService {
             p.companyId,
             b.code.toUpperCase(),
             text(b.name, b.nameAr),
-            text(b.developer, b.developerAr),
+            text(
+              await this.developerName(c, p, developerId, b.developer),
+              b.developerAr,
+            ),
             text(b.location, b.locationAr),
             b.segment,
             developerId,
@@ -336,7 +374,12 @@ export class InventoryService {
         this.version(old, b.version);
         if (old.archived_at)
           throw new ConflictException("Restore the project before editing");
-        const developerId = await this.brokerageDeveloper(c, p, b.developer);
+        const developerId = await this.brokerageDeveloper(
+          c,
+          p,
+          b.developer,
+          b.developerId,
+        );
         const row = (
           await c.query(
             "UPDATE tenant.projects SET code=$3,name=$4,developer=$5,location=$6,segment=$7,brokerage_developer_id=$8,version=version+1,updated_at=now() WHERE company_id=$1 AND id=$2 RETURNING *",
@@ -345,7 +388,10 @@ export class InventoryService {
               id,
               b.code.toUpperCase(),
               text(b.name, b.nameAr),
-              text(b.developer, b.developerAr),
+              text(
+                await this.developerName(c, p, developerId, b.developer),
+                b.developerAr,
+              ),
               text(b.location, b.locationAr),
               b.segment,
               developerId,
