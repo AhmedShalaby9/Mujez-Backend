@@ -31,6 +31,7 @@ import type {
   ColdAssignment,
   ColdDistribution,
   ColdRevoke,
+  ColdSettings,
 } from "./cold-calls.dto.js";
 import {
   TEAM_MEMBER_ROLES,
@@ -43,6 +44,8 @@ import {
 // Unassigned, or handed back to a manager to hand out again.
 const DISTRIBUTABLE =
   "(cc.owner_user_id IS NULL OR cc.returned_at IS NOT NULL) AND cc.lead_id IS NULL AND coalesce(cc.outcome,'') NOT IN ('not_interested','wrong_number')";
+/** The shortest comment that counts when one is required. */
+export const POTENTIAL_COMMENT_MIN = 5;
 const brokerageWorkspace = (p: Principal) =>
   (p.company?.type ?? p.workspace?.company.type) === "brokerage";
 @Injectable()
@@ -57,6 +60,204 @@ export class ColdCallsService {
       p.permissions.includes("leads.manage") &&
       ((p.pool === "company_admin" && !p.workspace) ||
         (p.roles ?? [p.role]).includes("sales_admin"))
+    );
+  }
+  /** The company's cold call rules (defaults when never set). */
+  async settings(c: PoolClient, companyId: string) {
+    const r = (
+      await c.query(
+        "SELECT potential_comment_required,pull_enabled,pull_batch_size,version FROM tenant.cold_call_settings WHERE company_id=$1",
+        [companyId],
+      )
+    ).rows[0];
+    return {
+      potentialCommentRequired: !!r?.potential_comment_required,
+      pullEnabled: !!r?.pull_enabled,
+      pullBatchSize: (r?.pull_batch_size as number | undefined) ?? 40,
+      version: r?.version ?? 0,
+    };
+  }
+  /** The admin or a Sales Admin decides whether Potential needs a comment. */
+  async saveSettings(p: Principal, b: ColdSettings) {
+    if (!this.isManager(p))
+      throw new ForbiddenException(
+        "Only the company admin or a Sales Admin can change cold call settings",
+      );
+    return this.sales.write(
+      p,
+      "leads.manage",
+      "cold_calls.settings",
+      b,
+      async (c) => {
+        const now = await this.settings(c, p.companyId!);
+        if (now.version !== b.version)
+          throw new ConflictException("Settings changed; refresh first");
+        const saved = (
+          await c.query(
+            `INSERT INTO tenant.cold_call_settings(company_id,potential_comment_required,pull_enabled,pull_batch_size,version,updated_by) VALUES($1,coalesce($2,false),coalesce($4,false),coalesce($5,40),1,$3)
+             ON CONFLICT (company_id) DO UPDATE SET potential_comment_required=coalesce($2,tenant.cold_call_settings.potential_comment_required),pull_enabled=coalesce($4,tenant.cold_call_settings.pull_enabled),pull_batch_size=coalesce($5,tenant.cold_call_settings.pull_batch_size),version=tenant.cold_call_settings.version+1,updated_by=excluded.updated_by,updated_at=now()
+             RETURNING potential_comment_required,pull_enabled,pull_batch_size,version`,
+            [
+              p.companyId,
+              b.potentialCommentRequired ?? null,
+              p.id,
+              b.pullEnabled ?? null,
+              b.pullBatchSize ?? null,
+            ],
+          )
+        ).rows[0];
+        const after = {
+          potentialCommentRequired: saved.potential_comment_required,
+          pullEnabled: saved.pull_enabled,
+          pullBatchSize: saved.pull_batch_size,
+        };
+        await recordTenantEvent(c, {
+          companyId: p.companyId!,
+          actorId: p.id,
+          action: "cold_calls.settings_changed",
+          resourceType: "cold_call_settings",
+          resourceId: p.companyId!,
+          before: {
+            potentialCommentRequired: now.potentialCommentRequired,
+            pullEnabled: now.pullEnabled,
+            pullBatchSize: now.pullBatchSize,
+          },
+          after,
+          payload: after,
+        });
+        return { ...after, version: saved.version };
+      },
+    );
+  }
+  /** Cold calls waiting in a Team Leader's queue that a member can pull:
+   * untouched ones (never called, no callback), oldest first. */
+  private static readonly PULLABLE =
+    "cc.company_id=$1 AND cc.owner_user_id=$2 AND cc.lead_id IS NULL AND cc.pipeline_status IS NULL AND cc.outcome IS NULL AND cc.follow_up_at IS NULL AND cc.returned_at IS NULL";
+  /** Whether this person can pull a batch now, and why not. */
+  private async pullState(c: PoolClient, p: Principal) {
+    const settings = await this.settings(c, p.companyId!);
+    const team = (
+      await c.query(
+        `SELECT t.lead_user_id AS "leaderId",l.name AS "leaderName" FROM tenant.users u JOIN tenant.teams t ON t.company_id=u.company_id AND t.id=u.team_id
+         JOIN tenant.users l ON l.company_id=t.company_id AND l.id=t.lead_user_id AND l.status='active' AND l.deleted_at IS NULL
+         WHERE u.company_id=$1 AND u.id=$2`,
+        [p.companyId, p.id],
+      )
+    ).rows[0] as { leaderId: string; leaderName: string } | undefined;
+    const leader = team && team.leaderId !== p.id ? team : null;
+    const last = (
+      await c.query(
+        "SELECT cold_call_ids FROM tenant.cold_call_pulls WHERE company_id=$1 AND user_id=$2 ORDER BY created_at DESC LIMIT 1",
+        [p.companyId, p.id],
+      )
+    ).rows[0];
+    // Still to call from the last batch: theirs, open, and no call logged yet.
+    const pending = last
+      ? (
+          await c.query(
+            "SELECT count(*)::int AS n FROM tenant.cold_calls WHERE company_id=$1 AND id=ANY($2::uuid[]) AND owner_user_id=$3 AND lead_id IS NULL AND pipeline_status IS NULL AND last_called_at IS NULL",
+            [p.companyId, last.cold_call_ids, p.id],
+          )
+        ).rows[0].n
+      : 0;
+    const available = leader
+      ? (
+          await c.query(
+            `SELECT count(*)::int AS n FROM tenant.cold_calls cc WHERE ${ColdCallsService.PULLABLE}`,
+            [p.companyId, leader.leaderId],
+          )
+        ).rows[0].n
+      : 0;
+    const reason = !settings.pullEnabled
+      ? "off"
+      : !team
+        ? "no_team"
+        : !leader
+          ? "leader"
+          : pending > 0
+            ? "finish_batch"
+            : available === 0
+              ? "empty"
+              : null;
+    return {
+      enabled: settings.pullEnabled,
+      batchSize: settings.pullBatchSize,
+      leader: leader ? { id: leader.leaderId, name: leader.leaderName } : null,
+      available,
+      lastBatch: last ? (last.cold_call_ids as string[]).length : 0,
+      pending,
+      canPull: reason === null,
+      reason,
+    };
+  }
+  async pullStatus(p: Principal) {
+    await this.sales.access(p, "leads.read");
+    return this.db.tenant(p.companyId!, (c) => this.pullState(c, p));
+  }
+  /** Takes the next batch from the Team Leader's queue for this member. */
+  async pull(p: Principal, b: { requestId: string }) {
+    return this.sales.write(
+      p,
+      "leads.manage",
+      "cold_calls.pull",
+      b,
+      async (c) => {
+        // One pull at a time per person; the rows are skipped if locked by
+        // a teammate pulling at the same moment.
+        await c.query(
+          "SELECT pg_advisory_xact_lock(hashtextextended($1,80425115))",
+          ["cold-pull:" + p.id],
+        );
+        await releaseExpiredColdCalls(c, p.companyId!);
+        const state = await this.pullState(c, p);
+        if (!state.canPull)
+          throw new ConflictException({
+            code: "pull_" + state.reason,
+            message:
+              state.reason === "finish_batch"
+                ? `Call the rest of your last batch first: ${state.pending} of ${state.lastBatch} not called yet`
+                : state.reason === "empty"
+                  ? "Nothing is waiting with your Team Leader"
+                  : state.reason === "off"
+                    ? "Pulling cold calls is off for this company"
+                    : "Pulling is for members of a team with a Team Leader",
+          });
+        const leader = state.leader!;
+        const moved = (
+          await c.query(
+            `WITH picked AS (
+               SELECT cc.id FROM tenant.cold_calls cc WHERE ${ColdCallsService.PULLABLE} ORDER BY cc.created_at,cc.id LIMIT $3 FOR UPDATE SKIP LOCKED
+             ), moved AS (
+               UPDATE tenant.cold_calls cc SET owner_user_id=$4,version=cc.version+1,updated_at=now() FROM picked WHERE cc.company_id=$1 AND cc.id=picked.id RETURNING cc.id
+             ), logged AS (
+               INSERT INTO tenant.cold_call_activities(company_id,cold_call_id,actor_id,kind,details)
+               SELECT $1,m.id,$4,'assigned',jsonb_build_object('pulled',true,'previousOwnerId',$2::uuid,'previousOwnerName',$5::text,'ownerId',$4::uuid,'ownerName',(SELECT name FROM tenant.users WHERE company_id=$1 AND id=$4))
+               FROM moved m RETURNING cold_call_id
+             )
+             SELECT coalesce(array_agg(cold_call_id),'{}') AS ids FROM logged`,
+            [p.companyId, leader.id, state.batchSize, p.id, leader.name],
+          )
+        ).rows[0].ids as string[];
+        if (!moved.length)
+          throw new ConflictException({
+            code: "pull_empty",
+            message: "Nothing is waiting with your Team Leader",
+          });
+        await c.query(
+          "INSERT INTO tenant.cold_call_pulls(company_id,user_id,leader_user_id,cold_call_ids) VALUES($1,$2,$3,$4)",
+          [p.companyId, p.id, leader.id, moved],
+        );
+        await recordTenantEvent(c, {
+          companyId: p.companyId!,
+          actorId: p.id,
+          action: "cold_calls.pulled",
+          resourceType: "cold_call_pull",
+          resourceId: b.requestId,
+          after: { leaderId: leader.id, pulled: moved.length },
+          payload: { pulled: moved.length },
+        });
+        return { pulled: moved.length, leader: leader.name };
+      },
     );
   }
   async uploadAccess(p: Principal) {
@@ -176,6 +377,9 @@ export class ColdCallsService {
           : [],
         canImport: this.isManager(p),
         canDistribute: this.isManager(p),
+        // Potential needs a comment; managers can change it.
+        settings: await this.settings(c, p.companyId!),
+        canConfigure: this.isManager(p),
         teams: this.isManager(p)
           ? (
               await c.query(
@@ -910,11 +1114,23 @@ export class ColdCallsService {
           throw new ConflictException("Record changed; refresh first");
         if (row.pipeline_status === b.status)
           throw new ConflictException("Already at that pipeline stage");
+        const comment = b.comment?.trim() ?? "";
+        if (
+          b.status === "potential" &&
+          comment.length < POTENTIAL_COMMENT_MIN &&
+          (await this.settings(c, p.companyId!)).potentialCommentRequired
+        )
+          throw new BadRequestException({
+            code: "potential_comment_required",
+            message: "Write why this contact is potential",
+            field: "comment",
+          });
         await c.query(
           "UPDATE tenant.cold_calls SET pipeline_status=$3,follow_up_at=NULL,updated_at=now(),version=version+1 WHERE company_id=$1 AND id=$2",
           [p.companyId, id, b.status],
         );
-        await this.activity(c, p, id, "pipeline_status", "", null, null, {
+        // The comment is saved with the change, so it shows as the latest comment.
+        await this.activity(c, p, id, "pipeline_status", comment, null, null, {
           from: row.pipeline_status,
           to: b.status,
         });
