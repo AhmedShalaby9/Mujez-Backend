@@ -158,6 +158,7 @@ test("all six outcomes use immutable call history and Cairo midnight period boun
     switched_off: 0,
     wrong_number: 1,
     not_interested: 1,
+    closed_outside: 0,
     interested: 1,
     callback: 1,
   });

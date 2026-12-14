@@ -162,11 +162,28 @@ export class AuthController {
   }
   @RequireAccess(["platform", "company_admin", "company_user"])
   @Get("session")
-  session(@Req() req: AuthRequest) {
+  async session(@Req() req: AuthRequest) {
     if (req.path.startsWith("/admin/") && req.principal.pool !== "platform")
       throw new ForbiddenException();
     const { subject, ...user } = req.principal;
-    return user;
+    // The job title HR gave the person (Employees screen), shown in place of
+    // the role name when set.
+    let jobTitle: string | null = null;
+    if (
+      user.companyId &&
+      !user.workspace &&
+      (user.pool === "company_admin" || user.pool === "company_user")
+    )
+      jobTitle = await this.db.tenant(user.companyId, async (c) => {
+        const r = (
+          await c.query(
+            "SELECT nullif(btrim(job_title),'') AS job_title FROM tenant.hr_employees WHERE company_id=$1 AND user_id=$2 ORDER BY (status<>'offboarded') DESC,updated_at DESC LIMIT 1",
+            [user.companyId, user.id],
+          )
+        ).rows[0];
+        return (r?.job_title as string | undefined) ?? null;
+      });
+    return { ...user, jobTitle };
   }
   @RequireAccess(["company_admin", "company_user"])
   @Post("change-password")

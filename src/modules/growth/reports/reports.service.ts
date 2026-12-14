@@ -176,9 +176,9 @@ export class CompanyReportsService {
             await c.query(
               `SELECT count(*)::int AS total,
                 count(*) FILTER(WHERE cc.pipeline_status IS NOT NULL)::int AS on_pipeline,
-                count(*) FILTER(WHERE cc.pipeline_status IS NULL AND cc.lead_id IS NULL AND coalesce(cc.outcome,'') IN ('not_interested','wrong_number'))::int AS closed,
+                count(*) FILTER(WHERE cc.pipeline_status IS NULL AND cc.lead_id IS NULL AND coalesce(cc.outcome,'') IN ('not_interested','closed_outside','wrong_number'))::int AS closed,
                 count(*) FILTER(WHERE cc.pipeline_status IS NULL AND cc.lead_id IS NULL AND cc.outcome IS NULL)::int AS not_called,
-                count(*) FILTER(WHERE cc.pipeline_status IS NULL AND cc.lead_id IS NULL AND cc.outcome IS NOT NULL AND cc.outcome NOT IN ('not_interested','wrong_number'))::int AS in_progress,
+                count(*) FILTER(WHERE cc.pipeline_status IS NULL AND cc.lead_id IS NULL AND cc.outcome IS NOT NULL AND cc.outcome NOT IN ('not_interested','closed_outside','wrong_number'))::int AS in_progress,
                 count(*) FILTER(WHERE cc.owner_user_id IS NULL AND cc.pipeline_status IS NULL AND cc.lead_id IS NULL)::int AS unassigned
                FROM tenant.cold_calls cc WHERE cc.company_id=$1`,
               [companyId],
