@@ -32,6 +32,7 @@ import {
   ColdImport,
   ColdPreview,
   ColdPipelineStatus,
+  ColdSettings,
   ColdCallLog,
   ColdNote,
   ColdFollowUp,
@@ -48,6 +49,11 @@ export class ColdCallsController {
   }
   @Get("options") options(@Req() r: AuthRequest) {
     return this.s.options(r.principal);
+  }
+  @Post("settings")
+  @RequireAccess(["company_admin", "company_user"], "leads.manage")
+  settings(@Req() r: AuthRequest, @Body() b: ColdSettings) {
+    return this.s.saveSettings(r.principal, b);
   }
   @Get(":id/history") history(
     @Req() r: AuthRequest,

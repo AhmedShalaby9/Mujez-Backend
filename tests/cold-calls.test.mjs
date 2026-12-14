@@ -390,3 +390,74 @@ test("an optional project column is saved on each contact, listed, searchable an
     "Mountain View",
   );
 });
+test("a company can require a comment to mark a cold call as Potential; it is saved as the latest comment", async () => {
+  await upload(
+    "import",
+    "name,phone\nNeeds reason,+201277770001\nNo reason needed,+201277770002\n",
+    { requestId: randomUUID(), source: "Potential rule" },
+  );
+  const [first, second] = (
+    await h.get("cold-calls?status=all&source=Potential%20rule")
+  ).body.items.sort((a, z) => a.name.localeCompare(z.name));
+  let options = (await h.get("cold-calls/options")).body;
+  assert.deepEqual(options.settings, {
+    potentialCommentRequired: false,
+    version: 0,
+  });
+  assert.equal(options.canConfigure, true);
+  // Only the admin or a Sales Admin changes it.
+  h.state.principal = {
+    ...p,
+    pool: "company_user",
+    role: "agent",
+    roles: ["agent"],
+  };
+  await h.post(
+    "cold-calls/settings",
+    b({ potentialCommentRequired: true, version: 0 }),
+    403,
+  );
+  h.state.principal = p;
+  const on = (
+    await h.post(
+      "cold-calls/settings",
+      b({ potentialCommentRequired: true, version: 0 }),
+    )
+  ).body;
+  assert.deepEqual(on, { potentialCommentRequired: true, version: 1 });
+  await h.post(
+    "cold-calls/settings",
+    b({ potentialCommentRequired: false, version: 0 }),
+    409,
+  );
+  const mark = (row, more = {}, status) =>
+    h.post(
+      `cold-calls/${row.id}/pipeline-status`,
+      b({ version: row.version, status: "potential", ...more }),
+      status,
+    );
+  const missing = (await mark(second, {}, 400)).body;
+  assert.equal(missing.code, "potential_comment_required");
+  await mark(second, { comment: " ok " }, 400);
+  await mark(second, { comment: "Wants a villa in Zayed, budget 12M" });
+  const listed = (await h.get("cold-calls?status=pipeline")).body.items.find(
+    (x) => x.id === second.id,
+  );
+  assert.equal(listed.lastComment, "Wants a villa in Zayed, budget 12M");
+  // Moving along the pipeline afterwards doesn't need one.
+  await h.post(
+    `cold-calls/${second.id}/pipeline-status`,
+    b({ version: listed.version, status: "hot_case" }),
+  );
+  // Turned off: no comment needed.
+  await h.post(
+    "cold-calls/settings",
+    b({ potentialCommentRequired: false, version: 1 }),
+  );
+  await mark(first);
+  options = (await h.get("cold-calls/options")).body;
+  assert.deepEqual(options.settings, {
+    potentialCommentRequired: false,
+    version: 2,
+  });
+});

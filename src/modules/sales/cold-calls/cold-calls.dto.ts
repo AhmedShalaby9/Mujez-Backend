@@ -1,6 +1,7 @@
 import { ApiProperty, ApiPropertyOptional } from "@nestjs/swagger";
 import { Transform, Type } from "class-transformer";
 import {
+  IsBoolean,
   IsIn,
   IsInt,
   IsOptional,
@@ -134,6 +135,16 @@ export class ColdPipelineStatus extends SalesRequest {
   @IsIn(BROKERAGE_LEAD_STATUSES)
   @ApiProperty({ enum: BROKERAGE_LEAD_STATUSES })
   status!: string;
+  /** Why it moves; required for Potential when the company asks for it. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  @ApiPropertyOptional()
+  comment?: string;
+}
+export class ColdSettings extends SalesRequest {
+  @IsBoolean() @ApiProperty() potentialCommentRequired!: boolean;
+  @IsInt() @Min(0) @ApiProperty() version!: number;
 }
 
 export class ColdVersion extends SalesRequest {
