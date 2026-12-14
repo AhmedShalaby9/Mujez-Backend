@@ -63,9 +63,11 @@ export function normalizePhone(value: string) {
   let s = value.replace(/[ ()-]/g, "");
   if (s.startsWith("00")) s = "+" + s.slice(2);
   if (/^01[0125][0-9]{8}$/.test(s)) s = "+20" + s.slice(1);
-  if (!/^\+[1-9][0-9]{7,14}$/.test(s))
+  // Any country: a + and its digits. No length rule (numbers differ by
+  // country); only a cap so nothing absurd is stored.
+  if (!/^\+[1-9][0-9]{1,19}$/.test(s))
     throw new BadRequestException(
-      "Use +countrycode and number, or an Egyptian mobile number",
+      "Use + and the country code, then the number",
     );
   return s;
 }

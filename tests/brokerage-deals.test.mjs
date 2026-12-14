@@ -522,3 +522,102 @@ test("only the owner and Sales Admins see the Inventory developers list", async 
     ),
   );
 });
+test("0 delivery years means ready to move, and a client number from any country is accepted", async () => {
+  h.state.principal = owner;
+  const ready = (
+    await h.post(
+      "brokerage/deals",
+      deal({
+        status: "eoi",
+        clientPhone: "+97412345",
+        details: { ...details, deliveryYears: 0 },
+      }),
+    )
+  ).body;
+  assert.equal(ready.details.deliveryYears, 0);
+  assert.equal(ready.clientPhone, "+97412345");
+  await h.post(
+    "brokerage/deals",
+    deal({
+      status: "eoi",
+      details: { ...details, deliveryYears: -1 },
+      documents: [],
+    }),
+    400,
+  );
+  // Leads too: short and long numbers from other countries, and the local Egyptian form.
+  for (const [input, stored] of [
+    ["+44 20 7946 0958", "+442079460958"],
+    ["+968 2412 3456", "+96824123456"],
+    ["+86 138 0013 8000 12", "+861380013800012"],
+    ["01012345679", "+201012345679"],
+  ]) {
+    const lead = (
+      await h.post("leads", {
+        requestId: randomUUID(),
+        name: "Abroad " + stored,
+        phone: input,
+        segment: "res",
+        want: "Apartment",
+        source: "manual",
+      })
+    ).body;
+    assert.equal(lead.phone, stored);
+  }
+  await h.post(
+    "leads",
+    {
+      requestId: randomUUID(),
+      name: "No country",
+      phone: "12345",
+      segment: "res",
+      want: "Apartment",
+      source: "manual",
+    },
+    400,
+  );
+});
+test("an inventory project can be tied to a developer chosen from the company's list", async () => {
+  h.state.principal = owner;
+  const made = (
+    await h.post("projects", {
+      requestId: randomUUID(),
+      code: "PICKDEV",
+      name: "Picked developer project",
+      developer: "anything typed",
+      developerId: developer.id,
+      location: "New Capital",
+      segment: "res",
+    })
+  ).body;
+  assert.equal(made.developerId, developer.id);
+  const current = (await h.get("brokerage/developers")).body.find(
+    (d) => d.id === developer.id,
+  );
+  assert.equal(
+    made.developer.en,
+    current.name,
+    "the chosen developer's own name",
+  );
+  // The deal form lists it under that developer.
+  const options = (await h.get("brokerage/deals/options")).body;
+  assert.ok(
+    options.projects.some(
+      (p) => p.id === made.id && p.developerId === developer.id,
+    ),
+  );
+  // An unknown developer is refused; the typed name alone still works as before.
+  await h.post(
+    "projects",
+    {
+      requestId: randomUUID(),
+      code: "BADDEV",
+      name: "Bad developer project",
+      developer: "Developer A",
+      developerId: randomUUID(),
+      location: "Cairo",
+      segment: "res",
+    },
+    400,
+  );
+});

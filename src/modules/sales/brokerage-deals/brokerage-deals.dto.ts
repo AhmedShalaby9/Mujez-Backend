@@ -26,7 +26,7 @@ export class DealInput extends SalesRequest {
   @IsUUID() @ApiProperty() leadId!: string;
   @IsOptional() @IsUUID() @ApiPropertyOptional() agentId?: string;
   @IsString() @Length(2, 200) @ApiProperty() clientName!: string;
-  @Matches(/^\+[1-9][0-9]{7,14}$/) @ApiProperty() clientPhone!: string;
+  @Matches(/^\+[1-9][0-9]{1,19}$/) @ApiProperty() clientPhone!: string;
   @IsIn(["primary", "resale"]) @ApiProperty() sellingType!: string;
   @IsIn(["eoi", "reservation", "contracted", "cancelled"])
   @ApiProperty()

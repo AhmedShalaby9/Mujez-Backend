@@ -56,6 +56,9 @@ export class ProjectInput extends SalesRequest {
   @Length(2, 160)
   @ApiProperty()
   declare developer: string;
+  /** Brokerage: the company developer chosen from the list. When set, the
+   * project is tied to it and takes its name. */
+  @IsOptional() @IsUUID() @ApiPropertyOptional() developerId?: string;
   @IsOptional()
   @IsString()
   @Transform(trim)
