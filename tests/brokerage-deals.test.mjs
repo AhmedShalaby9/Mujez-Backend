@@ -621,3 +621,17 @@ test("an inventory project can be tied to a developer chosen from the company's 
     400,
   );
 });
+test("a project can be saved without a location", async () => {
+  h.state.principal = owner;
+  const made = (
+    await h.post("projects", {
+      requestId: randomUUID(),
+      code: "NOLOC",
+      name: "No location project",
+      developer: "Developer",
+      developerId: developer.id,
+      segment: "res",
+    })
+  ).body;
+  assert.equal(made.location.en, "");
+});

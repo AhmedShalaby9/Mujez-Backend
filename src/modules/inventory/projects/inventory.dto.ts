@@ -5,6 +5,7 @@ import {
   IsOptional,
   IsInt,
   IsUUID,
+  MaxLength,
   Matches,
   Min,
   Max,
@@ -65,15 +66,17 @@ export class ProjectInput extends SalesRequest {
   @Length(2, 160)
   @ApiPropertyOptional()
   developerAr?: string;
-  @IsString()
-  @Transform(trim)
-  @Length(2, 200)
-  @ApiProperty()
-  declare location: string;
+  // Optional for now: a project can be saved without a location.
   @IsOptional()
   @IsString()
   @Transform(trim)
-  @Length(2, 200)
+  @MaxLength(200)
+  @ApiPropertyOptional()
+  location?: string;
+  @IsOptional()
+  @IsString()
+  @Transform(trim)
+  @MaxLength(200)
   @ApiPropertyOptional()
   locationAr?: string;
   @IsIn(["res", "com"]) @ApiProperty() declare segment: string;
