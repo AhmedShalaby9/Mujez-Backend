@@ -31,6 +31,7 @@ import type {
   ColdAssignment,
   ColdDistribution,
   ColdRevoke,
+  ColdSettings,
 } from "./cold-calls.dto.js";
 import {
   TEAM_MEMBER_ROLES,
@@ -43,6 +44,8 @@ import {
 // Unassigned, or handed back to a manager to hand out again.
 const DISTRIBUTABLE =
   "(cc.owner_user_id IS NULL OR cc.returned_at IS NOT NULL) AND cc.lead_id IS NULL AND coalesce(cc.outcome,'') NOT IN ('not_interested','wrong_number')";
+/** The shortest comment that counts when one is required. */
+export const POTENTIAL_COMMENT_MIN = 5;
 const brokerageWorkspace = (p: Principal) =>
   (p.company?.type ?? p.workspace?.company.type) === "brokerage";
 @Injectable()
@@ -57,6 +60,61 @@ export class ColdCallsService {
       p.permissions.includes("leads.manage") &&
       ((p.pool === "company_admin" && !p.workspace) ||
         (p.roles ?? [p.role]).includes("sales_admin"))
+    );
+  }
+  /** The company's cold call rules (defaults when never set). */
+  async settings(c: PoolClient, companyId: string) {
+    const r = (
+      await c.query(
+        "SELECT potential_comment_required,version FROM tenant.cold_call_settings WHERE company_id=$1",
+        [companyId],
+      )
+    ).rows[0];
+    return {
+      potentialCommentRequired: !!r?.potential_comment_required,
+      version: r?.version ?? 0,
+    };
+  }
+  /** The admin or a Sales Admin decides whether Potential needs a comment. */
+  async saveSettings(p: Principal, b: ColdSettings) {
+    if (!this.isManager(p))
+      throw new ForbiddenException(
+        "Only the company admin or a Sales Admin can change cold call settings",
+      );
+    return this.sales.write(
+      p,
+      "leads.manage",
+      "cold_calls.settings",
+      b,
+      async (c) => {
+        const now = await this.settings(c, p.companyId!);
+        if (now.version !== b.version)
+          throw new ConflictException("Settings changed; refresh first");
+        const saved = (
+          await c.query(
+            `INSERT INTO tenant.cold_call_settings(company_id,potential_comment_required,version,updated_by) VALUES($1,$2,1,$3)
+             ON CONFLICT (company_id) DO UPDATE SET potential_comment_required=excluded.potential_comment_required,version=tenant.cold_call_settings.version+1,updated_by=excluded.updated_by,updated_at=now()
+             RETURNING potential_comment_required,version`,
+            [p.companyId, b.potentialCommentRequired, p.id],
+          )
+        ).rows[0];
+        await recordTenantEvent(c, {
+          companyId: p.companyId!,
+          actorId: p.id,
+          action: "cold_calls.settings_changed",
+          resourceType: "cold_call_settings",
+          resourceId: p.companyId!,
+          before: { potentialCommentRequired: now.potentialCommentRequired },
+          after: { potentialCommentRequired: saved.potential_comment_required },
+          payload: {
+            potentialCommentRequired: saved.potential_comment_required,
+          },
+        });
+        return {
+          potentialCommentRequired: saved.potential_comment_required,
+          version: saved.version,
+        };
+      },
     );
   }
   async uploadAccess(p: Principal) {
@@ -176,6 +234,9 @@ export class ColdCallsService {
           : [],
         canImport: this.isManager(p),
         canDistribute: this.isManager(p),
+        // Potential needs a comment; managers can change it.
+        settings: await this.settings(c, p.companyId!),
+        canConfigure: this.isManager(p),
         teams: this.isManager(p)
           ? (
               await c.query(
@@ -910,11 +971,23 @@ export class ColdCallsService {
           throw new ConflictException("Record changed; refresh first");
         if (row.pipeline_status === b.status)
           throw new ConflictException("Already at that pipeline stage");
+        const comment = b.comment?.trim() ?? "";
+        if (
+          b.status === "potential" &&
+          comment.length < POTENTIAL_COMMENT_MIN &&
+          (await this.settings(c, p.companyId!)).potentialCommentRequired
+        )
+          throw new BadRequestException({
+            code: "potential_comment_required",
+            message: "Write why this contact is potential",
+            field: "comment",
+          });
         await c.query(
           "UPDATE tenant.cold_calls SET pipeline_status=$3,follow_up_at=NULL,updated_at=now(),version=version+1 WHERE company_id=$1 AND id=$2",
           [p.companyId, id, b.status],
         );
-        await this.activity(c, p, id, "pipeline_status", "", null, null, {
+        // The comment is saved with the change, so it shows as the latest comment.
+        await this.activity(c, p, id, "pipeline_status", comment, null, null, {
           from: row.pipeline_status,
           to: b.status,
         });
