@@ -461,3 +461,41 @@ test("WhatsApp and Switched off are call outcomes and keep the contact open", as
     400,
   );
 });
+test("Closed outside closes the contact: no callback, stays with its salesperson, out of the open list", async () => {
+  const r = await contact("Bought elsewhere");
+  await h.post(
+    "cold-calls/" + r.id + "/calls",
+    b({ version: 0, outcome: "closed_outside", followUpAt: await future() }),
+    400,
+  );
+  await h.post(
+    "cold-calls/" + r.id + "/calls",
+    b({
+      version: 0,
+      outcome: "closed_outside",
+      notes: "Bought from another broker.",
+    }),
+  );
+  const d = await detail(r);
+  assert.equal(d.item.outcome, "closed_outside");
+  assert.equal(d.item.ownerId, r.ownerId);
+  assert.ok(
+    (await h.get("cold-calls?status=closed")).body.items.some(
+      (x) => x.id === r.id,
+    ),
+  );
+  assert.ok(
+    !(await h.get("cold-calls?status=open")).body.items.some(
+      (x) => x.id === r.id,
+    ),
+  );
+  await h.post(
+    "cold-calls/" + r.id + "/pipeline-status",
+    b({
+      version: d.item.version,
+      status: "potential",
+      comment: "Changed their mind",
+    }),
+    409,
+  );
+});

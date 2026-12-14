@@ -311,6 +311,7 @@ export class LeadNote extends SalesRequest {
     "switched_off",
     "wrong_number",
     "not_interested",
+    "closed_outside",
   ])
   @ApiPropertyOptional()
   outcome?: string;
