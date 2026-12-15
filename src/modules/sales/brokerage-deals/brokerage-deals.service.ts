@@ -536,11 +536,26 @@ export class BrokerageDealsService {
       ).rows;
       const events = (
         await c.query(
-          'SELECT action,version,actor_id AS "actorId",created_at AS "createdAt" FROM tenant.brokerage_deal_events WHERE company_id=$1 AND deal_id=$2 ORDER BY created_at DESC,id DESC',
+          'SELECT e.action,e.version,e.actor_id AS "actorId",u.name AS "actorName",e.created_at AS "createdAt" FROM tenant.brokerage_deal_events e LEFT JOIN tenant.users u ON u.company_id=e.company_id AND u.id=e.actor_id WHERE e.company_id=$1 AND e.deal_id=$2 ORDER BY e.created_at DESC,e.id DESC',
           [p.companyId, id],
         )
       ).rows;
-      return { ...dto(r), documents: docs, events };
+      // Names for the people on the deal page (created / approved by).
+      const people = (
+        await c.query(
+          "SELECT id,name FROM tenant.users WHERE company_id=$1 AND id = ANY($2::uuid[])",
+          [p.companyId, [r.created_by, r.approved_by].filter(Boolean)],
+        )
+      ).rows;
+      const nameOf = (id: string | null) =>
+        people.find((u) => u.id === id)?.name ?? null;
+      return {
+        ...dto(r),
+        createdByName: nameOf(r.created_by),
+        approvedByName: nameOf(r.approved_by),
+        documents: docs,
+        events,
+      };
     });
   }
   async document(p: Principal, id: string, documentId: string) {
