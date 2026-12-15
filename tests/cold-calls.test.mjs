@@ -47,6 +47,26 @@ afterEach(() => {
   h.state.failAudit = false;
 });
 const mapping = { nameColumn: 1, phoneColumn: 2 };
+test("Egyptian mobiles import without +20: 01…, 1… and 201…", async () => {
+  const r = await parseColdFile(
+    {
+      buffer: Buffer.from(
+        "name,phone\nZero,01012345678\nNoZero,1112345678\nCountry,201212345678\nSpaced,20 155 123 4567\nForeign,+971501234567\nShort,12345\nLandline,0223456789\n",
+      ),
+      originalname: "eg.csv",
+    },
+    mapping,
+  );
+  assert.deepEqual(
+    r.rows.map((x) => x.phone),
+    ["+201012345678", "+201112345678", "+201212345678", "+201551234567", "+971501234567"],
+  );
+  assert.deepEqual(
+    r.errors.map((e) => e.row),
+    [7, 8],
+  );
+});
+
 test("CSV and XLSX honor the chosen column mapping in any order, preserve phone text, reject formulas/numbers/oversized/too-narrow sheets", async () => {
   const parsed = await parseColdFile(
     { buffer: Buffer.from("\uFEFF" + data), originalname: "data.csv" },
@@ -69,8 +89,10 @@ test("CSV and XLSX honor the chosen column mapping in any order, preserve phone 
     },
     mapping,
   );
-  assert.equal(x.rows.length, 1);
-  assert.equal(x.errors.length, 2);
+  // The number cell lost its leading 0; it is read back as an Egyptian mobile.
+  assert.equal(x.rows.length, 2);
+  assert.equal(x.errors.length, 1);
+  assert.equal(x.rows[1].phone, "+201012345678");
   const swapped = await parseColdFile(
     {
       buffer: Buffer.from("phone,name\n01012345678,Someone"),
