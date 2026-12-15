@@ -4,6 +4,7 @@ export type Pool = "company_admin" | "company_user" | "platform";
 export type Access = { public: true } | { pools: Pool[]; permission?: string };
 export const Public = () =>
   SetMetadata(ACCESS, { public: true } satisfies Access);
+/** `permission` may list alternatives as "a|b": any one of them is enough. */
 export const RequireAccess = (pools: Pool[], permission?: string) =>
   SetMetadata(ACCESS, { pools, permission } satisfies Access);
 export interface Principal {
