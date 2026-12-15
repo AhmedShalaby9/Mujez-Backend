@@ -120,7 +120,7 @@ test("CSV and XLSX honor the chosen column mapping in any order, preserve phone 
     parseColdFile(
       {
         buffer: Buffer.from(
-          "name,phone\n" + "Someone,01012345678\n".repeat(2001),
+          "name,phone\n" + "Someone,01012345678\n".repeat(6001),
         ),
         originalname: "large.csv",
       },
@@ -491,4 +491,149 @@ test("a company can require a comment to mark a cold call as Potential; it is sa
     pullBatchSize: 40,
     version: 2,
   });
+});
+
+const workbook = async (build) => {
+  const w = new ExcelJS.Workbook();
+  build(w);
+  return Buffer.from(await w.xlsx.writeBuffer());
+};
+const phone = (n) => "010" + String(70000000 + n).padStart(8, "0");
+
+test("a workbook with several sheets: every visible sheet is listed and the chosen ones import, each with its own columns", async () => {
+  const xlsx = await workbook((w) => {
+    const a = w.addWorksheet("October");
+    a.addRow(["name", "phone", "project"]);
+    a.addRow(["Mona", phone(1), "Mivida"]);
+    a.addRow(["Tarek", phone(2), "Sodic East"]);
+    // A different layout on the second sheet: phone first, no project.
+    const b2 = w.addWorksheet("November");
+    b2.addRow(["mobile", "client"]);
+    b2.addRow([phone(3), "Nour"]);
+    b2.addRow([phone(1), "Mona again"]); // same phone as October: once
+    b2.addRow(["no-number", "Bad row"]);
+    const skip = w.addWorksheet("Notes");
+    skip.addRow(["just one column"]);
+    skip.addRow(["text"]);
+    const hidden = w.addWorksheet("Old");
+    hidden.state = "hidden";
+    hidden.addRow(["name", "phone"]);
+    hidden.addRow(["Hidden", phone(9)]);
+  });
+  const cols = (await upload("columns", xlsx, {}, 201, "months.xlsx")).body;
+  assert.deepEqual(
+    cols.sheets.map((s) => [s.index, s.name, s.totalRows, s.usable]),
+    [
+      [1, "October", 2, true],
+      [2, "November", 3, true],
+      [3, "Notes", 1, false],
+    ],
+  );
+  assert.deepEqual(cols.sheets[1].columns, [
+    { index: 1, label: "mobile" },
+    { index: 2, label: "client" },
+  ]);
+  assert.equal(cols.maxRows, 6000);
+  // Older clients still get the first sheet at the top level.
+  assert.equal(cols.columns[0].label, "name");
+
+  const sheets = JSON.stringify([
+    { sheet: 1, nameColumn: 1, phoneColumn: 2, projectColumn: 3 },
+    { sheet: 2, nameColumn: 2, phoneColumn: 1 },
+  ]);
+  const preview = (
+    await upload("preview", xlsx, { sheets }, 201, "months.xlsx")
+  ).body;
+  assert.equal(preview.total, 5);
+  assert.equal(preview.valid, 3);
+  assert.equal(preview.duplicates, 1);
+  assert.deepEqual(preview.errors, [
+    {
+      row: 4,
+      sheet: "November",
+      reason:
+        "Use an Egyptian mobile (01…, 1… or 201…) or an international number (+country code).",
+    },
+  ]);
+  assert.deepEqual(
+    preview.sample.map((r) => [r.sheet, r.name, r.project]),
+    [
+      ["October", "Mona", "Mivida"],
+      ["October", "Tarek", "Sodic East"],
+      ["November", "Nour", ""],
+    ],
+  );
+  const done = (
+    await upload("import", xlsx, b({ sheets, source: "Months" }), 201, "months.xlsx")
+  ).body;
+  assert.equal(done.imported, 3);
+  const listed = (await h.get("cold-calls?source=Months&limit=10")).body.items;
+  assert.deepEqual(listed.map((r) => r.name).sort(), ["Mona", "Nour", "Tarek"]);
+
+  // Only one sheet chosen.
+  const one = (
+    await upload(
+      "preview",
+      xlsx,
+      { sheets: JSON.stringify([{ sheet: 2, nameColumn: 2, phoneColumn: 1 }]) },
+      201,
+      "months.xlsx",
+    )
+  ).body;
+  assert.equal(one.total, 3);
+  // Bad choices are refused with a clear reason.
+  for (const bad of [
+    "[]",
+    "not json",
+    JSON.stringify([{ sheet: 3, nameColumn: 1, phoneColumn: 2 }]),
+    JSON.stringify([{ sheet: 7, nameColumn: 1, phoneColumn: 2 }]),
+    JSON.stringify([{ sheet: 1, nameColumn: 2, phoneColumn: 2 }]),
+    JSON.stringify([
+      { sheet: 1, nameColumn: 1, phoneColumn: 2 },
+      { sheet: 1, nameColumn: 1, phoneColumn: 2 },
+    ]),
+  ])
+    await upload("preview", xlsx, { sheets: bad }, 400, "months.xlsx");
+});
+
+test("up to 6,000 rows import across the chosen sheets; more is refused", async () => {
+  const rowsOf = (from, n) =>
+    Array.from({ length: n }, (_, i) => ["Big " + (from + i), phone(1000 + from + i)]);
+  const xlsx = await workbook((w) => {
+    for (const [name, from] of [["A", 0], ["B", 3000]]) {
+      const s = w.addWorksheet(name);
+      s.addRow(["name", "phone"]);
+      for (const r of rowsOf(from, 3000)) s.addRow(r);
+    }
+  });
+  const both = JSON.stringify([
+    { sheet: 1, nameColumn: 1, phoneColumn: 2 },
+    { sheet: 2, nameColumn: 1, phoneColumn: 2 },
+  ]);
+  const started = Date.now();
+  const done = (
+    await upload("import", xlsx, b({ sheets: both, source: "Big", unassigned: "true" }), 201, "big.xlsx")
+  ).body;
+  assert.equal(done.total, 6000);
+  assert.equal(done.imported, 6000);
+  assert.ok(Date.now() - started < 30000, "imports 6,000 rows in reasonable time");
+  assert.equal((await h.get("cold-calls?source=Big&view=all&status=all&limit=1")).body.total, 6000);
+
+  const tooMany = await workbook((w) => {
+    for (const [name, from] of [["A", 0], ["B", 3000]]) {
+      const s = w.addWorksheet(name);
+      s.addRow(["name", "phone"]);
+      for (const r of rowsOf(from + 20000, name === "B" ? 3001 : 3000)) s.addRow(r);
+    }
+  });
+  const r = await upload("preview", tooMany, { sheets: both }, 400, "too-many.xlsx");
+  assert.match(r.body.message, /Maximum 6,000 rows/);
+  // One sheet of the same file is fine.
+  await upload(
+    "preview",
+    tooMany,
+    { sheets: JSON.stringify([{ sheet: 1, nameColumn: 1, phoneColumn: 2 }]) },
+    201,
+    "too-many.xlsx",
+  );
 });

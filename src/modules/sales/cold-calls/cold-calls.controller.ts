@@ -157,13 +157,18 @@ export class ColdCallsController {
   @ApiBody({
     schema: {
       type: "object",
-      required: ["file", "nameColumn", "phoneColumn"],
+      required: ["file"],
       properties: {
         file: { type: "string", format: "binary" },
         ownerId: { type: "string", format: "uuid" },
         nameColumn: { type: "integer", minimum: 1 },
         phoneColumn: { type: "integer", minimum: 1 },
         projectColumn: { type: "integer", minimum: 1 },
+        sheets: {
+          type: "string",
+          description:
+            'JSON: [{"sheet":1,"nameColumn":1,"phoneColumn":2,"projectColumn":3}]',
+        },
       },
     },
   })
@@ -174,8 +179,9 @@ export class ColdCallsController {
       limits: {
         fileSize: 5 * 1024 * 1024,
         files: 1,
-        fields: 5,
-        fieldSize: 100,
+        fields: 7,
+        // The sheets JSON: up to 50 sheets with their columns.
+        fieldSize: 4000,
       },
     }),
   )
@@ -190,7 +196,7 @@ export class ColdCallsController {
   @ApiBody({
     schema: {
       type: "object",
-      required: ["file", "requestId", "nameColumn", "phoneColumn"],
+      required: ["file", "requestId"],
       properties: {
         file: { type: "string", format: "binary" },
         ownerId: { type: "string", format: "uuid" },
@@ -198,6 +204,11 @@ export class ColdCallsController {
         nameColumn: { type: "integer", minimum: 1 },
         phoneColumn: { type: "integer", minimum: 1 },
         projectColumn: { type: "integer", minimum: 1 },
+        sheets: {
+          type: "string",
+          description:
+            'JSON: [{"sheet":1,"nameColumn":1,"phoneColumn":2,"projectColumn":3}]',
+        },
       },
     },
   })
@@ -208,9 +219,10 @@ export class ColdCallsController {
       limits: {
         fileSize: 5 * 1024 * 1024,
         files: 1,
-        fields: 7,
-        // 120 characters of Arabic source take up to 480 bytes.
-        fieldSize: 600,
+        fields: 9,
+        // The sheets JSON (up to 50 sheets); 120 characters of Arabic source
+        // take up to 480 bytes.
+        fieldSize: 4000,
       },
     }),
   )
