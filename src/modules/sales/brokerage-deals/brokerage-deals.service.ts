@@ -1,5 +1,10 @@
 import { canSee, visibleUsers } from "../../../common/auth/visibility.js";
 import {
+  financeReader,
+  readAs,
+  readsThroughFinance,
+} from "../../../common/auth/finance-reader.js";
+import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
@@ -195,7 +200,9 @@ function dto(r: any) {
 /** A deal as its viewer may see it: the developer's commission is for approvers. */
 function out(p: Principal, r: any) {
   const d = dto(r);
-  return canApprove(p) ? d : { ...d, developerCommissionBps: undefined };
+  return canApprove(p) || financeReader(p)
+    ? d
+    : { ...d, developerCommissionBps: undefined };
 }
 /** Approving a contract needs the developer's commission, so Finance can book it. */
 const commissionRequired = () =>
@@ -221,6 +228,9 @@ export class BrokerageDealsService {
   private async access(p: Principal, write = false) {
     if ((p.company?.type ?? p.workspace?.company.type) !== "brokerage")
       throw new ForbiddenException("Brokerage only");
+    // Finance staff read deals (Finance books from them) but never change them.
+    if (!write && readsThroughFinance(p))
+      return this.sales.access(p, "finance.read");
     await this.sales.access(p, write ? "leads.manage" : "leads.read");
   }
   private owner(p: Principal) {
@@ -389,6 +399,7 @@ export class BrokerageDealsService {
   }
   async options(p: Principal) {
     await this.access(p);
+    p = readAs(p);
     return this.db.tenant(p.companyId!, async (c) => ({
       leads: (
         await c.query(
@@ -446,6 +457,7 @@ export class BrokerageDealsService {
   }
   async list(p: Principal, q: DealListQuery) {
     await this.access(p);
+    p = readAs(p);
     return this.db.tenant(p.companyId!, async (c) => {
       const args: any[] = [p.companyId];
       const where = ["d.company_id=$1"];
@@ -544,6 +556,7 @@ export class BrokerageDealsService {
   }
   async detail(p: Principal, id: string) {
     await this.access(p);
+    p = readAs(p);
     return this.db.tenant(p.companyId!, async (c) => {
       const r = await this.row(c, p, id);
       const docs = (
@@ -594,6 +607,7 @@ export class BrokerageDealsService {
   }
   async document(p: Principal, id: string, documentId: string) {
     await this.access(p);
+    p = readAs(p);
     return this.db.tenant(p.companyId!, async (c) => {
       await this.row(c, p, id);
       const d = (

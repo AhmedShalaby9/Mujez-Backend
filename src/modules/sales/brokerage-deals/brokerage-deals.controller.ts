@@ -25,7 +25,8 @@ import {
   BrokerageProjectInput,
 } from "./brokerage-deals.dto.js";
 
-@RequireAccess(["company_admin", "company_user"], "leads.read")
+// Finance staff read deals and commissions too (the services keep it read only).
+@RequireAccess(["company_admin", "company_user"], "leads.read|finance.read")
 @Controller("api/v1/brokerage")
 export class BrokerageDealsController {
   constructor(private readonly service: BrokerageDealsService) {}

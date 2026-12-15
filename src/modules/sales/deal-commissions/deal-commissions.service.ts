@@ -4,6 +4,10 @@ import {
   Injectable,
 } from "@nestjs/common";
 import type { PoolClient } from "pg";
+import {
+  financeReader,
+  readsThroughFinance,
+} from "../../../common/auth/finance-reader.js";
 import type { Principal } from "../../../common/auth/access.js";
 import { DatabaseService } from "../../../infrastructure/database/database.service.js";
 import { recordTenantEvent } from "../../../infrastructure/outbox/domain-events.js";
@@ -32,6 +36,9 @@ export class DealCommissionsService {
   private async access(p: Principal, write = false) {
     if ((p.company?.type ?? p.workspace?.company.type) !== "brokerage")
       throw new ForbiddenException("Brokerage only");
+    // Finance staff read every commission (Finance pays them) but never change them.
+    if (!write && readsThroughFinance(p))
+      return this.sales.access(p, "finance.read");
     await this.sales.access(p, write ? "leads.manage" : "leads.read");
   }
   async options(p: Principal) {
@@ -60,7 +67,8 @@ export class DealCommissionsService {
     return this.db.tenant(p.companyId!, async (c) => {
       const args: any[] = [p.companyId];
       const where = ["e.company_id=$1"];
-      if (!manage) {
+      // People only see their own; managers and Finance see everyone's.
+      if (!manage && !financeReader(p)) {
         args.push(p.id);
         where.push(`e.user_id=$${args.length}`);
       } else if (q.userId) {
