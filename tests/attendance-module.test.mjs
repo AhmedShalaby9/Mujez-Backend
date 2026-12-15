@@ -178,6 +178,30 @@ test("the Attendance module alone lets any agent check in and out with location,
   await h.get("hr/employees", 403);
 });
 
+test("a Sales Admin follows the company's attendance but cannot change it", async () => {
+  await modules(false, true);
+  h.state.principal = { ...agentP, roles: ["agent", "sales_admin"] };
+  const ctx = (await h.get("attendance/context")).body;
+  assert.equal(ctx.canCompany, true);
+  assert.equal(ctx.canManage, false);
+  const company = (
+    await h.get("attendance/report?view=company&from=2026-11-16&to=2026-11-16")
+  ).body;
+  assert.ok(company.items.some((i) => i.employee === "Office agent"));
+  await h.get(
+    "attendance/corrections?view=company&status=pending&page=1&limit=25",
+  );
+  // Schedules, options and settings stay with HR and the company admin.
+  await h.get("attendance/schedules", 403);
+  await h.get("attendance/settings", 403);
+  // A plain agent still cannot.
+  h.state.principal = agentP;
+  await h.get(
+    "attendance/report?view=company&from=2026-11-16&to=2026-11-16",
+    403,
+  );
+});
+
 test("signed-in users see the company's Attendance module flag", async () => {
   const token = "e_" + "ab".repeat(32);
   await h.db.query(
