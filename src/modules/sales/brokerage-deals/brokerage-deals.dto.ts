@@ -41,6 +41,15 @@ export class DealInput extends SalesRequest {
   unitValueMinor!: string;
   @IsObject() @ApiProperty() details!: Record<string, unknown>;
   @IsArray() @ApiProperty() documents!: DealDocumentInput[];
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(10000)
+  @ApiPropertyOptional({
+    description:
+      "The developer's commission in basis points (2.5% = 250). Required to approve a contract; only the company admin or a Sales Admin sets it.",
+  })
+  developerCommissionBps?: number;
 }
 export class DealUpdate extends DealInput {
   @IsInt() @Min(0) @ApiProperty() version!: number;
@@ -58,6 +67,15 @@ export class DealDecision extends SalesRequest {
   @Length(3, 500)
   @ApiPropertyOptional()
   reason?: string;
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(10000)
+  @ApiPropertyOptional({
+    description:
+      "The developer's commission in basis points (2.5% = 250). Required to approve a contract; only the company admin or a Sales Admin sets it.",
+  })
+  developerCommissionBps?: number;
 }
 export class DealListQuery {
   @IsOptional()

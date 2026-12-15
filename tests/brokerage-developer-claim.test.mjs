@@ -79,7 +79,7 @@ before(async () => {
 });
 after(async () => h.close());
 
-async function approvedDeal(clientPhone) {
+async function approvedDeal(clientPhone, bps = 500) {
   h.state.principal = agent;
   const created = (
     await h.post("brokerage/deals", {
@@ -93,6 +93,7 @@ async function approvedDeal(clientPhone) {
       developerId: developer.id,
       projectId: project.id,
       unitValueMinor: "500000000",
+      developerCommissionBps: 500,
       details,
       documents: [document],
     })
@@ -103,6 +104,7 @@ async function approvedDeal(clientPhone) {
       requestId: randomUUID(),
       version: 0,
       decision: "approved",
+      developerCommissionBps: bps,
     })
   ).body;
 }
@@ -119,11 +121,23 @@ test("the developer's claim posts automatically once Finance is configured and a
     year: Number(today.slice(0, 4)),
   });
 
-  // Finance is set up, but this developer has no agreement yet: still no
-  // claim, and the deal approval itself is unaffected.
-  const noAgreement = await approvedDeal("+201000000011");
+  // Finance is set up and this developer has no agreement: the percentage
+  // entered at approval (3%) books the claim on its own.
+  const noAgreement = await approvedDeal("+201000000011", 300);
   assert.equal(noAgreement.approvalStatus, "approved");
-  assert.equal(noAgreement.developerClaimObligationId, null);
+  assert.equal(noAgreement.developerCommissionBps, 300);
+  assert.equal(noAgreement.financeNote, null);
+  assert.ok(noAgreement.developerClaimObligationId);
+  assert.equal(
+    (
+      await h.db.query(
+        "SELECT net_minor::text AS n,due_date::text AS due FROM tenant.fin_obligations WHERE company_id=$1 AND id=$2",
+        [owner.companyId, noAgreement.developerClaimObligationId],
+      )
+    ).rows[0].n,
+    // 5,000,000 EGP at 3% = 150,000 EGP.
+    "15000000",
+  );
 
   // The first deal above auto-created a Finance party for this developer
   // (reference_id-linked); find it and give it an agreement.
@@ -173,6 +187,7 @@ test("the developer's claim posts automatically once Finance is configured and a
       developerId: developer.id,
       projectId: project.id,
       unitValueMinor: "500000000",
+      developerCommissionBps: 500,
       details,
     })
   ).body;
@@ -186,5 +201,5 @@ test("the developer's claim posts automatically once Finance is configured and a
       [owner.companyId],
     )
   ).rows[0].n;
-  assert.equal(count, 1);
+  assert.equal(count, 2);
 });

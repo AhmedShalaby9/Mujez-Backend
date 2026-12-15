@@ -91,6 +91,8 @@ export async function bookDeveloperClaim(
     developerId: string;
     unitValueMinor: string;
     developerClaimObligationId: string | null;
+    /** The commission the approver entered on the deal, in basis points. */
+    commissionBps?: number | null;
   },
   financeEnabled: boolean,
 ): Promise<{ obligationId?: string; note?: FinanceNote | null }> {
@@ -123,14 +125,21 @@ export async function bookDeveloperClaim(
         [p.companyId, party.id],
       )
     ).rows[0];
-    if (!agreement) return { note: "no_developer_agreement" as const };
-    const gross = quoteCommission(deal.unitValueMinor, agreement);
+    // The deal's own percentage wins; without one, the developer's agreement.
+    if (!agreement && !deal.commissionBps)
+      return { note: "no_developer_agreement" as const };
+    const gross = deal.commissionBps
+      ? String(
+          (BigInt(deal.unitValueMinor) * BigInt(deal.commissionBps) + 5000n) /
+            10000n,
+        )
+      : quoteCommission(deal.unitValueMinor, agreement);
     if (BigInt(gross) <= 0n) return { note: "zero_commission" as const };
     const dates = (
       await c.query(
         `SELECT (now() AT TIME ZONE 'Africa/Cairo')::date::text AS today,
                 ((now() AT TIME ZONE 'Africa/Cairo')::date + $1 * interval '1 day')::date::text AS due`,
-        [agreement.due_days],
+        [agreement?.due_days ?? 30],
       )
     ).rows[0];
     const vat =

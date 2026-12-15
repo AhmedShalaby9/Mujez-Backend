@@ -58,6 +58,7 @@ const deal = (leadId, status, more = {}) => ({
   developerId: developer.id,
   projectId: project.id,
   unitValueMinor: "8000000",
+  developerCommissionBps: 500,
   details,
   documents: [document],
   ...more,
@@ -83,6 +84,7 @@ const decide = async (d, decision) => {
       version: d.version,
       decision,
       reason: decision === "rejected" ? "Wrong details" : undefined,
+      developerCommissionBps: decision === "approved" ? 500 : undefined,
     })
   ).body;
 };
