@@ -99,9 +99,11 @@ old_dc exec -T postgres pg_dump -U mujez_owner -d mujez -Fc > "$backup_dir/$rele
 test -s "$backup_dir/$release_id.dump"
 dc run --rm -T --interactive=false maintenance node scripts/migrate.mjs
 dc run --rm -T --interactive=false maintenance node scripts/migrate-r2-files.mjs
-if ! dc up -d --no-build --wait --wait-timeout 120 api routing-worker mail-worker finance-worker push-worker; then
-  dc stop push-worker finance-worker mail-worker routing-worker || true
-  if old_dc config --services | grep -qx 'push-worker'; then
+if ! dc up -d --no-build --wait --wait-timeout 120 api routing-worker mail-worker finance-worker push-worker meta-worker; then
+  dc stop meta-worker push-worker finance-worker mail-worker routing-worker || true
+  if old_dc config --services | grep -qx 'meta-worker'; then
+    old_dc up -d --no-build --force-recreate --wait --wait-timeout 120 api routing-worker mail-worker finance-worker push-worker meta-worker
+  elif old_dc config --services | grep -qx 'push-worker'; then
     old_dc up -d --no-build --force-recreate --wait --wait-timeout 120 api routing-worker mail-worker finance-worker push-worker
   else
     old_dc up -d --no-build --force-recreate --wait --wait-timeout 120 api routing-worker mail-worker finance-worker
