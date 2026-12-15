@@ -73,6 +73,42 @@ if '\n  push-worker:\n' not in s:
         raise SystemExit('production compose maintenance block not found')
     p.write_text(s.replace(anchor, '\n' + block + '  maintenance:\n', 1))
 PY
+# Meta Lead Ads: the worker sweeps webhook events into CRM leads. Added once
+# to the carried-over compose file, like push-worker above.
+python3 - "$candidate/compose.yaml" <<'PY'
+from pathlib import Path
+p = Path(__import__('sys').argv[1])
+s = p.read_text()
+if '\n  meta-worker:\n' not in s:
+    block = """  meta-worker:
+    image: ${API_IMAGE:-mujez-staging-api:current}
+    command: [node, dist/modules/platform/integrations/meta.worker.js]
+    restart: unless-stopped
+    env_file:
+      - path: ./api.env
+        format: raw
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          CMD,
+          node,
+          -e,
+          "try{process.exit(Date.now()-require('fs').statSync('/tmp/mujez-meta-heartbeat').mtimeMs<120000?0:1)}catch{process.exit(1)}",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    logging: *logging
+"""
+    anchor = '\n  maintenance:\n'
+    if anchor not in s:
+        raise SystemExit('production compose maintenance block not found')
+    p.write_text(s.replace(anchor, '\n' + block + '  maintenance:\n', 1))
+PY
 install -m 600 "$active/.env" "$candidate/.env"
 install -m 600 "$active/admin.env" "$candidate/admin.env"
 install -m 600 "$active/api.env" "$candidate/api.env"
