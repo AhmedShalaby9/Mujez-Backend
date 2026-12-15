@@ -23,6 +23,7 @@ export class MetaConnectionInput {
   @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(120) businessId?: string;
   @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(120) instagramId?: string;
   @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(120) adAccountId?: string;
+  @ApiPropertyOptional() @IsOptional() @IsUUID() projectId?: string;
 }
 
 @Injectable()
@@ -47,14 +48,16 @@ export class IntegrationsService {
       return { status: "saved", operational: false };
     });
   }
-  async listMetaConnections() { return this.db.platform(async (c) => (await c.query("SELECT id,company_id,business_id,page_id,instagram_id,ad_account_id,status,webhook_subscribed,last_sync_at,last_error,created_at,updated_at FROM platform.meta_connections ORDER BY created_at DESC")).rows); }
+  async listMetaConnections() { return this.db.platform(async (c) => (await c.query("SELECT id,company_id,business_id,page_id,instagram_id,ad_account_id,project_id,status,webhook_subscribed,last_sync_at,last_error,created_at,updated_at FROM platform.meta_connections ORDER BY created_at DESC")).rows); }
   async upsertMetaConnection(input: MetaConnectionInput, actor: string) {
     if (!this.env.WELCOME_ENCRYPTION_KEY) throw new BadRequestException("WELCOME_ENCRYPTION_KEY is required before configuring Meta");
+    if (input.projectId && !(await this.db.tenant(input.companyId, (c) => c.query("SELECT 1 FROM tenant.projects WHERE company_id=$1 AND id=$2 AND archived_at IS NULL", [input.companyId, input.projectId]))).rowCount)
+      throw new BadRequestException("Choose an active project that belongs to this company");
     const id = randomUUID();
     const encrypted = seal(input.pageAccessToken, this.env.WELCOME_ENCRYPTION_KEY, `meta:${id}`);
     return this.db.platform(async (c) => {
-      const row = (await c.query("INSERT INTO platform.meta_connections(id,company_id,business_id,page_id,instagram_id,ad_account_id,page_access_token) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(page_id) DO UPDATE SET company_id=EXCLUDED.company_id,business_id=EXCLUDED.business_id,instagram_id=EXCLUDED.instagram_id,ad_account_id=EXCLUDED.ad_account_id,page_access_token=EXCLUDED.page_access_token,status='active',last_error=NULL,updated_at=now() RETURNING id,company_id,page_id,instagram_id,ad_account_id,status,webhook_subscribed,updated_at", [id,input.companyId,input.businessId ?? null,input.pageId,input.instagramId ?? null,input.adAccountId ?? null,encrypted])).rows[0];
-      await recordPlatformEvent(c, { actorId: actor, action: "meta.connection_configured", resourceType: "meta_connection", resourceId: row.id, after: { companyId: row.company_id, pageId: row.page_id }, payload: { pageId: row.page_id } });
+      const row = (await c.query("INSERT INTO platform.meta_connections(id,company_id,business_id,page_id,instagram_id,ad_account_id,project_id,page_access_token) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(page_id) DO UPDATE SET company_id=EXCLUDED.company_id,business_id=EXCLUDED.business_id,instagram_id=EXCLUDED.instagram_id,ad_account_id=EXCLUDED.ad_account_id,project_id=EXCLUDED.project_id,page_access_token=EXCLUDED.page_access_token,status='active',last_error=NULL,updated_at=now() RETURNING id,company_id,page_id,instagram_id,ad_account_id,project_id,status,webhook_subscribed,updated_at", [id,input.companyId,input.businessId ?? null,input.pageId,input.instagramId ?? null,input.adAccountId ?? null,input.projectId ?? null,encrypted])).rows[0];
+      await recordPlatformEvent(c, { actorId: actor, action: "meta.connection_configured", resourceType: "meta_connection", resourceId: row.id, after: { companyId: row.company_id, pageId: row.page_id, projectId: row.project_id }, payload: { pageId: row.page_id } });
       return row;
     });
   }

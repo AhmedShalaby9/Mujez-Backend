@@ -635,3 +635,16 @@ test("a project can be saved without a location", async () => {
   ).body;
   assert.equal(made.location.en, "");
 });
+test("deal detail names who created and approved it and who did each step", async () => {
+  h.state.principal = owner;
+  const made = (
+    await h.post("brokerage/deals", deal({ status: "reservation" }))
+  ).body;
+  const d = (await h.get("brokerage/deals/" + made.id)).body;
+  assert.ok(d.createdByName);
+  assert.equal(d.approvedByName, d.createdByName);
+  assert.ok(d.events.length >= 1);
+  assert.ok(
+    d.events.every((e) => typeof e.actorName === "string" && e.actorName),
+  );
+});
