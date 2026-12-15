@@ -7,6 +7,8 @@ import { normalizePhone } from "../leads/sales.service.js";
 export type ColdFile = { buffer: Buffer; originalname: string; size: number };
 export type ColdRow = {
   row: number;
+  /** The sheet it came from, when the file has several. */
+  sheet?: string;
   name: string;
   phone: string;
   project: string;
@@ -17,8 +19,26 @@ export type ColdColumnMapping = {
   /** Optional column with the project the contact asked about. */
   projectColumn?: number;
 };
-export const MAX_ROWS = 2000;
-async function readColdSheet(file: ColdFile | undefined) {
+export const MAX_ROWS = 6000;
+/** Columns a row may use (name, phone, project and whatever else the sheet has). */
+const MAX_COLUMNS = 50;
+const tooManyRows = () =>
+  new BadRequestException(
+    `Maximum ${MAX_ROWS.toLocaleString("en-US")} rows per import. Split the file and upload each part.`,
+  );
+/** A row with at least one value; rows that only carry formatting don't count. */
+const filledRow = (inner: string) => /<(?:\w+:)?(?:v|is)\b/.test(inner);
+type ColdSheet = { index: number; name: string; sheet: ExcelJS.Worksheet };
+/** Rows with data below the header (formatting-only rows at the end don't count). */
+function dataRows(sheet: ExcelJS.Worksheet) {
+  let last = 1;
+  sheet.eachRow((row, n) => {
+    if (n > last && row.hasValues) last = n;
+  });
+  return last;
+}
+/** Every visible sheet of an XLSX (or the one sheet of a CSV), in order. */
+async function readColdBook(file: ColdFile | undefined): Promise<ColdSheet[]> {
   if (!file?.buffer?.length || file.buffer.length > 5 * 1024 * 1024)
     throw new BadRequestException(
       "Upload an XLSX or UTF-8 CSV file up to 5 MB",
@@ -29,7 +49,6 @@ async function readColdSheet(file: ColdFile | undefined) {
       "Supported formats: .xlsx and .csv. Save legacy .xls as .xlsx first.",
     );
   const workbook = new ExcelJS.Workbook();
-  let sheet: ExcelJS.Worksheet;
   try {
     if (ext === "xlsx") {
       let bytes = 0,
@@ -38,7 +57,7 @@ async function readColdSheet(file: ColdFile | undefined) {
         filter: (f) => {
           bytes += f.originalSize;
           entries++;
-          if (bytes > 8 * 1024 * 1024 || entries > 2000)
+          if (bytes > 40 * 1024 * 1024 || entries > 2000)
             throw Error("Workbook too large");
           return true;
         },
@@ -46,47 +65,50 @@ async function readColdSheet(file: ColdFile | undefined) {
       for (const [path, bytes] of Object.entries(files)) {
         if (/^xl\/worksheets\/[^/]+\.xml$/.test(path)) {
           const xml = new TextDecoder().decode(bytes);
+          // Only rows with values count: Excel keeps formatting on empty
+          // rows far below the data.
+          let filled = 0;
+          for (const m of xml.matchAll(
+            /<(?:\w+:)?row\b([^>]*)>([\s\S]*?)<\/(?:\w+:)?row>/g,
+          )) {
+            if (!filledRow(m[2] ?? "")) continue;
+            filled++;
+            const at = /\br=["'](\d+)["']/.exec(m[1] ?? "");
+            if (filled > MAX_ROWS + 1 || (at && Number(at[1]) > MAX_ROWS + 1))
+              throw tooManyRows();
+          }
           if (
-            (xml.match(/<(?:\w+:)?row\b/g) ?? []).length > MAX_ROWS + 1 ||
-            (xml.match(/<(?:\w+:)?c\b/g) ?? []).length > (MAX_ROWS + 1) * 2
+            (xml.match(/<(?:\w+:)?c\b/g) ?? []).length >
+            (MAX_ROWS + 1) * MAX_COLUMNS
           )
             throw Error("Too many cells");
-          for (const match of xml.matchAll(
-            /<(?:\w+:)?row\b[^>]*\br=["'](\d+)["']/g,
-          ))
-            if (Number(match[1]) > MAX_ROWS + 1)
-              throw Error("Row index too large");
         }
       }
       await workbook.xlsx.load(file.buffer as any);
-      if (workbook.worksheets.length !== 1)
-        throw Error("Use exactly one worksheet");
-      sheet = workbook.worksheets[0]!;
-    } else {
-      const raw = new TextDecoder("utf-8", { fatal: true })
-        .decode(file.buffer)
-        .replace(/^﻿/, "");
-      const first = raw.split(/\r?\n/, 1)[0] ?? "";
-      sheet = await workbook.csv.read(Readable.from([raw]), {
-        map: (v: string) => v,
-        parserOptions: {
-          delimiter: first.includes(";") ? ";" : ",",
-          maxRows: MAX_ROWS + 2,
-        },
-      });
+      const sheets = workbook.worksheets
+        .filter((w) => w.state === "visible")
+        .map((sheet, i) => ({ index: i + 1, name: sheet.name, sheet }));
+      if (!sheets.length) throw Error("No visible sheet");
+      return sheets;
     }
-  } catch {
+    const raw = new TextDecoder("utf-8", { fatal: true })
+      .decode(file.buffer)
+      .replace(/^\uFEFF/, "");
+    const first = raw.split(/\r?\n/, 1)[0] ?? "";
+    const sheet = await workbook.csv.read(Readable.from([raw]), {
+      map: (v: string) => v,
+      parserOptions: {
+        delimiter: first.includes(";") ? ";" : ",",
+        maxRows: MAX_ROWS + 2,
+      },
+    });
+    return [{ index: 1, name: file.originalname.replace(/\.csv$/i, ""), sheet }];
+  } catch (e) {
+    if (e instanceof BadRequestException) throw e;
     throw new BadRequestException(
-      "Cannot read file. Use one worksheet, a header row, UTF-8 CSV or a valid XLSX (maximum 2,000 rows).",
+      `Cannot read file. Use a header row, UTF-8 CSV or a valid XLSX (maximum ${MAX_ROWS.toLocaleString("en-US")} rows).`,
     );
   }
-  if (sheet.rowCount > MAX_ROWS + 1)
-    throw new BadRequestException("Maximum 2,000 rows per import");
-  if (sheet.columnCount < 2)
-    throw new BadRequestException(
-      "The file needs at least two columns: one for the name and one for the phone number",
-    );
-  return sheet;
 }
 /**
  * Egyptian mobiles written without +20: 1012345678 (the leading 0 lost) and
@@ -101,117 +123,229 @@ export function egyptPhone(value: string) {
 function cellText(v: ExcelJS.CellValue) {
   return v === null || v === undefined ? "" : String(v).trim();
 }
-/** Reads the header row and a few sample rows so the caller can pick which column is which. */
-export async function inspectColdFile(file: ColdFile | undefined) {
-  const sheet = await readColdSheet(file);
+/** One sheet's header row and a few sample rows, so the caller can pick which column is which. */
+function inspectSheet({ index, name, sheet }: ColdSheet) {
+  const last = dataRows(sheet);
+  const width = Math.min(sheet.columnCount, MAX_COLUMNS);
   const header = sheet.getRow(1);
-  const columns = Array.from({ length: sheet.columnCount }, (_, i) => {
+  const columns = Array.from({ length: width }, (_, i) => {
     const label = cellText(header.getCell(i + 1).value);
     return { index: i + 1, label: label || null };
   });
   const sample: string[][] = [];
-  for (let r = 2; r <= Math.min(sheet.rowCount, 4); r++) {
+  for (let r = 2; r <= Math.min(last, 4); r++) {
     const row = sheet.getRow(r);
     sample.push(
-      Array.from({ length: sheet.columnCount }, (_, i) =>
+      Array.from({ length: width }, (_, i) =>
         cellText(row.getCell(i + 1).value),
       ),
     );
   }
-  return { columns, sample, totalRows: sheet.rowCount - 1 };
+  return {
+    index,
+    name,
+    columns,
+    sample,
+    totalRows: Math.max(last - 1, 0),
+    /** A sheet needs a name and a phone column, and rows below the header. */
+    usable: width >= 2 && last > 1,
+  };
 }
-export async function parseColdFile(
-  file: ColdFile | undefined,
-  mapping: ColdColumnMapping,
-) {
-  const sheet = await readColdSheet(file);
+/**
+ * Every visible sheet with its columns and sample rows. The top-level
+ * columns / sample / totalRows describe the first usable sheet, for clients
+ * that only know one sheet.
+ */
+export async function inspectColdFile(file: ColdFile | undefined) {
+  const sheets = (await readColdBook(file)).map(inspectSheet);
+  const first = sheets.find((s) => s.usable) ?? sheets[0]!;
+  if (!sheets.some((s) => s.usable))
+    throw new BadRequestException(
+      "The file needs at least two columns: one for the name and one for the phone number",
+    );
+  return {
+    sheets,
+    columns: first.columns,
+    sample: first.sample,
+    totalRows: first.totalRows,
+    maxRows: MAX_ROWS,
+  };
+}
+/** Which sheets to import and which column is which on each. */
+export type ColdSheetMapping = ColdColumnMapping & { sheet: number };
+/**
+ * Reads the `sheets` form field: a JSON list of {sheet, nameColumn,
+ * phoneColumn, projectColumn?}. Without it the single mapping applies to the
+ * first usable sheet (older clients).
+ */
+export function coldMappings(
+  b: { sheets?: string } & Partial<ColdColumnMapping>,
+): ColdSheetMapping[] | ColdColumnMapping {
+  if (b.sheets === undefined) {
+    if (b.nameColumn === undefined || b.phoneColumn === undefined)
+      throw new BadRequestException(
+        "Choose the name and phone columns for at least one sheet",
+      );
+    return {
+      nameColumn: b.nameColumn,
+      phoneColumn: b.phoneColumn,
+      projectColumn: b.projectColumn,
+    };
+  }
+  let list: unknown;
+  try {
+    list = JSON.parse(b.sheets);
+  } catch {
+    list = null;
+  }
+  const int = (v: unknown) => typeof v === "number" && Number.isInteger(v) && v >= 1;
   if (
-    !Number.isInteger(mapping.nameColumn) ||
-    !Number.isInteger(mapping.phoneColumn) ||
-    mapping.nameColumn < 1 ||
-    mapping.phoneColumn < 1 ||
-    mapping.nameColumn > sheet.columnCount ||
-    mapping.phoneColumn > sheet.columnCount ||
+    !Array.isArray(list) ||
+    !list.length ||
+    list.length > 50 ||
+    !list.every(
+      (m) =>
+        m &&
+        typeof m === "object" &&
+        int(m.sheet) &&
+        int(m.nameColumn) &&
+        int(m.phoneColumn) &&
+        (m.projectColumn === undefined || m.projectColumn === null || int(m.projectColumn)),
+    ) ||
+    new Set(list.map((m: any) => m.sheet)).size !== list.length
+  )
+    throw new BadRequestException(
+      "Choose at least one sheet, each once, with its name and phone columns",
+    );
+  return list.map((m: any) => ({
+    sheet: m.sheet,
+    nameColumn: m.nameColumn,
+    phoneColumn: m.phoneColumn,
+    projectColumn: m.projectColumn ?? undefined,
+  }));
+}
+function checkMapping(sheet: ExcelJS.Worksheet, name: string, mapping: ColdColumnMapping) {
+  const width = Math.min(sheet.columnCount, MAX_COLUMNS);
+  const where = name ? ` on sheet “${name}”` : "";
+  if (
+    mapping.nameColumn > width ||
+    mapping.phoneColumn > width ||
     mapping.nameColumn === mapping.phoneColumn
   )
     throw new BadRequestException(
-      "Choose two different columns for the name and the phone number",
+      `Choose two different columns for the name and the phone number${where}`,
     );
   const pc = mapping.projectColumn;
   if (
     pc !== undefined &&
-    (!Number.isInteger(pc) ||
-      pc < 1 ||
-      pc > sheet.columnCount ||
-      pc === mapping.nameColumn ||
-      pc === mapping.phoneColumn)
+    (pc > width || pc === mapping.nameColumn || pc === mapping.phoneColumn)
   )
     throw new BadRequestException(
-      "Choose a project column different from the name and phone columns",
+      `Choose a project column different from the name and phone columns${where}`,
     );
+}
+/**
+ * The contacts of the chosen sheets with the chosen columns. Phones repeated
+ * anywhere in the file count once; errors name the sheet and row.
+ */
+export async function parseColdFile(
+  file: ColdFile | undefined,
+  mappings: ColdSheetMapping[] | ColdColumnMapping,
+) {
+  const book = await readColdBook(file);
+  const many = Array.isArray(mappings);
+  const picked: { s: ColdSheet; m: ColdColumnMapping }[] = many
+    ? mappings.map((m) => {
+        const s = book.find((x) => x.index === m.sheet);
+        if (!s)
+          throw new BadRequestException(
+            "A chosen sheet is not in this file. Upload it again and choose the sheets.",
+          );
+        return { s, m };
+      })
+    : [
+        {
+          s:
+            book.find((x) => x.sheet.columnCount >= 2 && dataRows(x.sheet) > 1) ??
+            book[0]!,
+          m: mappings,
+        },
+      ];
+  for (const { s, m } of picked) {
+    if (Math.min(s.sheet.columnCount, MAX_COLUMNS) < 2)
+      throw new BadRequestException(
+        "The file needs at least two columns: one for the name and one for the phone number",
+      );
+    checkMapping(s.sheet, many && book.length > 1 ? s.name : "", m);
+  }
+  const total = picked.reduce((n, { s }) => n + Math.max(dataRows(s.sheet) - 1, 0), 0);
+  if (total > MAX_ROWS) throw tooManyRows();
   const rows: ColdRow[] = [],
-    errors: { row: number; reason: string }[] = [];
+    errors: { row: number; sheet?: string; reason: string }[] = [];
   let empty = 0;
   const seen = new Set<string>();
   let duplicate = 0;
-  for (let i = 2; i <= sheet.rowCount; i++) {
-    const row = sheet.getRow(i),
-      n = row.getCell(mapping.nameColumn).value,
-      p = row.getCell(mapping.phoneColumn).value;
-    if ((n === null || n === "") && (p === null || p === "")) {
-      empty++;
-      continue;
-    }
-    if (typeof n !== "string" || !n.trim() || n.trim().length > 160) {
-      errors.push({
-        row: i,
-        reason: "Name must be text between 1 and 160 characters",
-      });
-      continue;
-    }
-    // Excel turns 01012345678 into the number 1012345678; take whole
-    // numbers as their digits and let egyptPhone() put the country back.
-    const raw =
-      typeof p === "number" && Number.isSafeInteger(p) && p > 0
-        ? String(p)
-        : p;
-    if (typeof raw !== "string") {
-      errors.push({
-        row: i,
-        reason:
-          "Phone must be text. Format the phone column as Text to preserve leading zeros and +.",
-      });
-      continue;
-    }
-    try {
-      const phone = normalizePhone(
-        egyptPhone(
-          raw
-            .trim()
-            .replace(/[٠-٩۰-۹]/g, (c) =>
-              String(
-                "٠١٢٣٤٥٦٧٨٩".includes(c)
-                  ? "٠١٢٣٤٥٦٧٨٩".indexOf(c)
-                  : "۰۱۲۳۴۵۶۷۸۹".indexOf(c),
-              ),
-            ),
-        ),
-      );
-      if (seen.has(phone)) {
-        duplicate++;
+  const named = picked.length > 1 || book.length > 1;
+  for (const { s, m } of picked) {
+    const sheet = s.sheet,
+      pc = m.projectColumn,
+      last = dataRows(sheet);
+    const fail = (row: number, reason: string) =>
+      errors.push(named ? { row, sheet: s.name, reason } : { row, reason });
+    for (let i = 2; i <= last; i++) {
+      const row = sheet.getRow(i),
+        n = row.getCell(m.nameColumn).value,
+        p = row.getCell(m.phoneColumn).value;
+      if ((n === null || n === "") && (p === null || p === "")) {
+        empty++;
         continue;
       }
-      seen.add(phone);
-      const project = pc
-        ? cellText(row.getCell(pc).value).replace(/\s+/g, " ").slice(0, 160)
-        : "";
-      rows.push({ row: i, name: n.trim(), phone, project });
-    } catch {
-      errors.push({
-        row: i,
-        reason:
+      if (typeof n !== "string" || !n.trim() || n.trim().length > 160) {
+        fail(i, "Name must be text between 1 and 160 characters");
+        continue;
+      }
+      // Excel turns 01012345678 into the number 1012345678; take whole
+      // numbers as their digits and let egyptPhone() put the country back.
+      const raw =
+        typeof p === "number" && Number.isSafeInteger(p) && p > 0
+          ? String(p)
+          : p;
+      if (typeof raw !== "string") {
+        fail(
+          i,
+          "Phone must be text. Format the phone column as Text to preserve leading zeros and +.",
+        );
+        continue;
+      }
+      try {
+        const phone = normalizePhone(
+          egyptPhone(
+            raw
+              .trim()
+              .replace(/[٠-٩۰-۹]/g, (c) =>
+                String(
+                  "٠١٢٣٤٥٦٧٨٩".includes(c)
+                    ? "٠١٢٣٤٥٦٧٨٩".indexOf(c)
+                    : "۰۱۲۳۴۵۶۷۸۹".indexOf(c),
+                ),
+              ),
+          ),
+        );
+        if (seen.has(phone)) {
+          duplicate++;
+          continue;
+        }
+        seen.add(phone);
+        const project = pc
+          ? cellText(row.getCell(pc).value).replace(/\s+/g, " ").slice(0, 160)
+          : "";
+        rows.push({ row: i, sheet: named ? s.name : undefined, name: n.trim(), phone, project });
+      } catch {
+        fail(
+          i,
           "Use an Egyptian mobile (01…, 1… or 201…) or an international number (+country code).",
-      });
+        );
+      }
     }
   }
   return {
@@ -219,7 +353,7 @@ export async function parseColdFile(
     errors,
     empty,
     duplicate,
-    total: sheet.rowCount - 1,
+    total,
     hash: createHash("sha256").update(file!.buffer).digest("hex"),
   };
 }

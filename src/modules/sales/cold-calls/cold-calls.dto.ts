@@ -16,6 +16,7 @@ import {
   ArrayMinSize,
   ArrayMaxSize,
   ValidateNested,
+  ValidateIf,
 } from "class-validator";
 import { SalesRequest, BROKERAGE_LEAD_STATUSES } from "../leads/leads.dto.js";
 export const CALL_OUTCOMES = [
@@ -81,18 +82,24 @@ export class ColdImport extends SalesRequest {
     description: "Where this list came from; saved on every imported contact",
   })
   source?: string;
+  @ValidateIf((o) => o.sheets === undefined)
   @Type(() => Number)
   @IsInt()
   @Min(1)
-  @ApiProperty({ description: "1-based index of the column with the name" })
-  nameColumn!: number;
-  @Type(() => Number)
-  @IsInt()
-  @Min(1)
-  @ApiProperty({
-    description: "1-based index of the column with the phone number",
+  @ApiPropertyOptional({
+    description:
+      "1-based index of the column with the name (single-sheet clients; use sheets instead)",
   })
-  phoneColumn!: number;
+  nameColumn?: number;
+  @ValidateIf((o) => o.sheets === undefined)
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @ApiPropertyOptional({
+    description:
+      "1-based index of the column with the phone number (single-sheet clients; use sheets instead)",
+  })
+  phoneColumn?: number;
   @IsOptional()
   @Type(() => Number)
   @IsInt()
@@ -101,6 +108,14 @@ export class ColdImport extends SalesRequest {
     description: "1-based index of an optional column with the project",
   })
   projectColumn?: number;
+  @IsOptional()
+  @IsString()
+  @MaxLength(4000)
+  @ApiPropertyOptional({
+    description:
+      'JSON list of the sheets to import: [{"sheet":1,"nameColumn":1,"phoneColumn":2,"projectColumn":3}]. Sheet numbers come from POST cold-calls/columns.',
+  })
+  sheets?: string;
 }
 export class ColdPreview {
   @IsOptional()
@@ -108,18 +123,24 @@ export class ColdPreview {
   @ApiPropertyOptional({ description: "Leave the contacts unassigned" })
   unassigned?: string;
   @IsOptional() @IsUUID() @ApiPropertyOptional() ownerId?: string;
+  @ValidateIf((o) => o.sheets === undefined)
   @Type(() => Number)
   @IsInt()
   @Min(1)
-  @ApiProperty({ description: "1-based index of the column with the name" })
-  nameColumn!: number;
-  @Type(() => Number)
-  @IsInt()
-  @Min(1)
-  @ApiProperty({
-    description: "1-based index of the column with the phone number",
+  @ApiPropertyOptional({
+    description:
+      "1-based index of the column with the name (single-sheet clients; use sheets instead)",
   })
-  phoneColumn!: number;
+  nameColumn?: number;
+  @ValidateIf((o) => o.sheets === undefined)
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @ApiPropertyOptional({
+    description:
+      "1-based index of the column with the phone number (single-sheet clients; use sheets instead)",
+  })
+  phoneColumn?: number;
   @IsOptional()
   @Type(() => Number)
   @IsInt()
@@ -128,6 +149,14 @@ export class ColdPreview {
     description: "1-based index of an optional column with the project",
   })
   projectColumn?: number;
+  @IsOptional()
+  @IsString()
+  @MaxLength(4000)
+  @ApiPropertyOptional({
+    description:
+      'JSON list of the sheets to import: [{"sheet":1,"nameColumn":1,"phoneColumn":2,"projectColumn":3}]. Sheet numbers come from POST cold-calls/columns.',
+  })
+  sheets?: string;
 }
 /** Moves a cold call onto (or along) the Pipeline board as a given
  * brokerage stage -- it never becomes a tenant.leads row. */
