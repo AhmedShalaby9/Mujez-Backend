@@ -131,6 +131,13 @@ export class AttendanceService {
         p.permissions.includes("hr.read"))
     );
   }
+  /** Sales Admins follow the company's attendance (read only), like the company admin. */
+  private salesAdmin(p: Principal) {
+    return (
+      p.pool === "company_user" &&
+      (p.roles ?? [p.role]).includes("sales_admin")
+    );
+  }
   private canManage(p: Principal) {
     return (
       this.canRead(p) &&
@@ -152,7 +159,7 @@ export class AttendanceService {
     return {
       ...base,
       hasSelfRole: base.hasSelfRole || this.everyone(p),
-      canCompany: this.canRead(p),
+      canCompany: this.canRead(p) || this.salesAdmin(p),
       canManage: this.canManage(p),
     };
   }
