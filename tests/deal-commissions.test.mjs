@@ -104,6 +104,7 @@ async function contractedDeal(clientPhone) {
       developerId: developer.id,
       projectId: project.id,
       unitValueMinor: "500000000",
+      developerCommissionBps: 500,
       details,
       documents: [document],
     })
@@ -113,7 +114,7 @@ async function contractedDeal(clientPhone) {
     await h.post(`brokerage/deals/${created.id}/decision`, {
       requestId: randomUUID(),
       version: 0,
-      decision: "approved",
+      decision: "approved", developerCommissionBps: 500,
     })
   ).body;
 }
