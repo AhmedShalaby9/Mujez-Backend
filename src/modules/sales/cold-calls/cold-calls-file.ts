@@ -88,6 +88,16 @@ async function readColdSheet(file: ColdFile | undefined) {
     );
   return sheet;
 }
+/**
+ * Egyptian mobiles written without +20: 1012345678 (the leading 0 lost) and
+ * 201012345678 (the country code without +). Anything else is left as typed.
+ */
+export function egyptPhone(value: string) {
+  const digits = value.replace(/[ ()-]/g, "");
+  if (/^1[0125][0-9]{8}$/.test(digits)) return "+20" + digits;
+  if (/^201[0125][0-9]{8}$/.test(digits)) return "+" + digits;
+  return value;
+}
 function cellText(v: ExcelJS.CellValue) {
   return v === null || v === undefined ? "" : String(v).trim();
 }
@@ -159,7 +169,13 @@ export async function parseColdFile(
       });
       continue;
     }
-    if (typeof p !== "string") {
+    // Excel turns 01012345678 into the number 1012345678; take whole
+    // numbers as their digits and let egyptPhone() put the country back.
+    const raw =
+      typeof p === "number" && Number.isSafeInteger(p) && p > 0
+        ? String(p)
+        : p;
+    if (typeof raw !== "string") {
       errors.push({
         row: i,
         reason:
@@ -169,15 +185,17 @@ export async function parseColdFile(
     }
     try {
       const phone = normalizePhone(
-        p
-          .trim()
-          .replace(/[٠-٩۰-۹]/g, (c) =>
-            String(
-              "٠١٢٣٤٥٦٧٨٩".includes(c)
-                ? "٠١٢٣٤٥٦٧٨٩".indexOf(c)
-                : "۰۱۲۳۴۵۶۷۸۹".indexOf(c),
+        egyptPhone(
+          raw
+            .trim()
+            .replace(/[٠-٩۰-۹]/g, (c) =>
+              String(
+                "٠١٢٣٤٥٦٧٨٩".includes(c)
+                  ? "٠١٢٣٤٥٦٧٨٩".indexOf(c)
+                  : "۰۱۲۳۴۵۶۷۸۹".indexOf(c),
+              ),
             ),
-          ),
+        ),
       );
       if (seen.has(phone)) {
         duplicate++;
@@ -192,7 +210,7 @@ export async function parseColdFile(
       errors.push({
         row: i,
         reason:
-          "Use an Egyptian mobile (01…) or an international number (+country code).",
+          "Use an Egyptian mobile (01…, 1… or 201…) or an international number (+country code).",
       });
     }
   }
