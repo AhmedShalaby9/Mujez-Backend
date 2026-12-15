@@ -23,14 +23,22 @@ function mockFetch(responses) {
     globalThis.fetch = original;
   };
 }
-async function seedConnection(companyId, token = "page-token-123") {
+async function seedConnection(companyId, token = "page-token-123", projectId = null) {
   const id = randomUUID();
   const encrypted = seal(token, WELCOME_KEY, `meta:${id}`);
   await h.db.query(
-    "INSERT INTO platform.meta_connections(id,company_id,page_id,page_access_token) VALUES($1,$2,$3,$4)",
-    [id, companyId, "page-" + id, encrypted],
+    "INSERT INTO platform.meta_connections(id,company_id,page_id,page_access_token,project_id) VALUES($1,$2,$3,$4,$5)",
+    [id, companyId, "page-" + id, encrypted, projectId],
   );
   return id;
+}
+async function seedProject(companyId, code, archived = false) {
+  return (
+    await h.db.query(
+      `INSERT INTO tenant.projects(company_id,code,name,developer,location,segment${archived ? ",archived_at" : ""}) VALUES($1,$2,'{"en":"p","ar":"p"}','{"en":"d","ar":"d"}','{"en":"l","ar":"l"}','res'${archived ? ",now()" : ""}) RETURNING id`,
+      [companyId, code],
+    )
+  ).rows[0].id;
 }
 async function seedEvent(connectionId, leadgenId) {
   await h.db.query(
@@ -202,4 +210,66 @@ test("marks a connection errored when its stored token cannot be decrypted, with
     ).rows[0].status,
     "error",
   );
+});
+
+test("assigns the project configured on the connection to the created lead", async () => {
+  const projectId = await seedProject(p.companyId, "PRJ-META-1");
+  const connId = await seedConnection(p.companyId, "page-token-123", projectId);
+  const leadgenId = "lg-" + randomUUID();
+  await seedEvent(connId, leadgenId);
+  const restore = mockFetch({
+    [leadgenId]: {
+      body: {
+        field_data: [
+          { name: "full_name", values: ["Project Buyer"] },
+          { name: "phone_number", values: ["+12025556001"] },
+        ],
+      },
+    },
+  });
+  let result;
+  try {
+    result = await runMetaLeadSweep(h.database, env);
+  } finally {
+    restore();
+  }
+  assert.equal(result.created, 1);
+  const lead = (
+    await h.db.query(
+      "SELECT project_id FROM tenant.leads WHERE company_id=$1 AND phone='+12025556001'",
+      [p.companyId],
+    )
+  ).rows[0];
+  assert.equal(lead.project_id, projectId);
+});
+
+test("leaves the lead's project empty if the configured project was archived since", async () => {
+  const projectId = await seedProject(p.companyId, "PRJ-META-2", true);
+  const connId = await seedConnection(p.companyId, "page-token-123", projectId);
+  const leadgenId = "lg-" + randomUUID();
+  await seedEvent(connId, leadgenId);
+  const restore = mockFetch({
+    [leadgenId]: {
+      body: {
+        field_data: [
+          { name: "full_name", values: ["Archived Project Buyer"] },
+          { name: "phone_number", values: ["+12025556002"] },
+        ],
+      },
+    },
+  });
+  let result;
+  try {
+    result = await runMetaLeadSweep(h.database, env);
+  } finally {
+    restore();
+  }
+  assert.equal(result.created, 1);
+  const lead = (
+    await h.db.query(
+      "SELECT project_id FROM tenant.leads WHERE company_id=$1 AND phone='+12025556002'",
+      [p.companyId],
+    )
+  ).rows[0];
+  assert.equal(lead.project_id, null);
 });

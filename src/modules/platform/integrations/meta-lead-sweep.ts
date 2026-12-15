@@ -51,7 +51,7 @@ export async function runMetaLeadSweep(
     async (c) =>
       (
         await c.query(
-          "SELECT mc.id,mc.company_id,mc.page_access_token,(co.company_type='brokerage') AS is_brokerage FROM platform.meta_connections mc JOIN platform.companies co ON co.id=mc.company_id WHERE mc.status='active' ORDER BY mc.company_id",
+          "SELECT mc.id,mc.company_id,mc.page_access_token,mc.project_id,(co.company_type='brokerage') AS is_brokerage FROM platform.meta_connections mc JOIN platform.companies co ON co.id=mc.company_id WHERE mc.status='active' ORDER BY mc.company_id",
         )
       ).rows,
   );
@@ -116,9 +116,17 @@ export async function runMetaLeadSweep(
             true,
           );
           await requireCrmSlot(c, conn.company_id, "leads");
+          const project = conn.project_id
+            ? (
+                await c.query(
+                  "SELECT id FROM tenant.projects WHERE company_id=$1 AND id=$2 AND archived_at IS NULL",
+                  [conn.company_id, conn.project_id],
+                )
+              ).rows[0]?.id ?? null
+            : null;
           const l = (
             await c.query(
-              `INSERT INTO tenant.leads(company_id,public_id,name,phone,segment,want,budget_minor,source,owner_user_id,score,campaign_id,routing_rule_id,assigned_at,email,brokerage_status,project_id) VALUES($1,$2,$3,$4,NULL,$5,NULL,'social',$6,NULL,NULL,$7,CASE WHEN $6::uuid IS NULL THEN NULL ELSE now() END,$8,$9,NULL) RETURNING id`,
+              `INSERT INTO tenant.leads(company_id,public_id,name,phone,segment,want,budget_minor,source,owner_user_id,score,campaign_id,routing_rule_id,assigned_at,email,brokerage_status,project_id) VALUES($1,$2,$3,$4,NULL,$5,NULL,'social',$6,NULL,NULL,$7,CASE WHEN $6::uuid IS NULL THEN NULL ELSE now() END,$8,$9,$10) RETURNING id`,
               [
                 conn.company_id,
                 ref("L"),
@@ -129,6 +137,7 @@ export async function runMetaLeadSweep(
                 routed?.ruleId ?? null,
                 email,
                 conn.is_brokerage ? "new_lead" : null,
+                project,
               ],
             )
           ).rows[0];
@@ -146,7 +155,7 @@ export async function runMetaLeadSweep(
             action: "lead.created",
             resourceType: "lead",
             resourceId: l.id,
-            after: { source: "social", leadgenId: event.leadgen_id },
+            after: { source: "social", leadgenId: event.leadgen_id, projectId: project },
             payload: {
               leadId: l.id,
               kind: "lead.created",
