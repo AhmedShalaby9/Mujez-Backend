@@ -102,6 +102,11 @@ export const FINISHING_TYPES = [
   "Super Lux",
   "Ultra Super Lux",
 ];
+/** "a,b,c" (or repeated query params) as a list of trimmed values. */
+const commaList = ({ value }: { value: unknown }) =>
+  (Array.isArray(value) ? value : String(value ?? "").split(","))
+    .map((v) => String(v).trim())
+    .filter(Boolean);
 export class SalesQuery {
   @IsOptional()
   @Matches(/^(0|[1-9][0-9]{0,17})$/)
@@ -170,11 +175,50 @@ export class SalesQuery {
   @Max(365)
   @ApiPropertyOptional({ type: Number })
   idleDays?: number;
-  /** due: a follow-up due today or earlier; overdue: before today (Cairo). */
+  /** Follow-ups by Cairo day: overdue (before today), today, due (today or
+   * earlier), week (the next 7 days), none (no follow-up set). */
   @IsOptional()
-  @IsIn(["due", "overdue"])
-  @ApiPropertyOptional({ enum: ["due", "overdue"] })
+  @IsIn(["due", "overdue", "today", "week", "none"])
+  @ApiPropertyOptional({ enum: ["due", "overdue", "today", "week", "none"] })
   followUp?: string;
+  /** Several at once, comma separated: salespeople, statuses, sources,
+   * projects and unit types. */
+  @IsOptional()
+  @Transform(commaList)
+  @IsArray()
+  @ArrayMaxSize(100)
+  @IsUUID("all", { each: true })
+  @ApiPropertyOptional({ type: String, description: "Comma-separated user ids" })
+  ownerIds?: string[];
+  @IsOptional()
+  @Transform(commaList)
+  @IsArray()
+  @ArrayMaxSize(50)
+  @IsIn(BROKERAGE_LEAD_STATUSES, { each: true })
+  @ApiPropertyOptional({ type: String, description: "Comma-separated lead statuses" })
+  leadStatuses?: string[];
+  @IsOptional()
+  @Transform(commaList)
+  @IsArray()
+  @ArrayMaxSize(100)
+  @IsString({ each: true })
+  @MaxLength(120, { each: true })
+  @ApiPropertyOptional({ type: String, description: "Comma-separated sources" })
+  sources?: string[];
+  @IsOptional()
+  @Transform(commaList)
+  @IsArray()
+  @ArrayMaxSize(100)
+  @IsUUID("all", { each: true })
+  @ApiPropertyOptional({ type: String, description: "Comma-separated project ids" })
+  projectIds?: string[];
+  @IsOptional()
+  @Transform(commaList)
+  @IsArray()
+  @ArrayMaxSize(50)
+  @IsIn(UNIT_TYPES, { each: true })
+  @ApiPropertyOptional({ type: String, description: "Comma-separated unit types" })
+  unitTypes?: string[];
   /** Created on or after / on or before this Cairo date (YYYY-MM-DD). */
   @IsOptional()
   @Matches(/^\d{4}-\d{2}-\d{2}$/)

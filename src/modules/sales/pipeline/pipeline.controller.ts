@@ -63,6 +63,11 @@ export class PipelineController {
           leadVersion: null,
           sample: false,
           lastComment: r.last_comment ?? null,
+          lastActivityAt: r.last_activity_at
+            ? new Date(r.last_activity_at).toISOString()
+            : null,
+          followUpOn: r.follow_up_on ?? null,
+          archived: false,
         })),
         ...result.items,
       ],
