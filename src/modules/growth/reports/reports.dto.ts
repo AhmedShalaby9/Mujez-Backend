@@ -24,3 +24,16 @@ export class DailyReportQuery {
   @IsOptional() @IsUUID() @ApiPropertyOptional() teamId?: string;
   @IsOptional() @IsUUID() @ApiPropertyOptional() agentId?: string;
 }
+export class PeriodReportQuery {
+  @IsOptional()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  @ApiPropertyOptional({ description: "First Cairo day, YYYY-MM-DD; default 30 days ago" })
+  from?: string;
+  @IsOptional()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  @ApiPropertyOptional({ description: "Last Cairo day, YYYY-MM-DD; default today" })
+  to?: string;
+  @IsOptional() @IsUUID() @ApiPropertyOptional() teamId?: string;
+  @IsOptional() @IsUUID() @ApiPropertyOptional() agentId?: string;
+  @IsOptional() @IsIn(["res", "com"]) @ApiPropertyOptional() segment?: string;
+}
