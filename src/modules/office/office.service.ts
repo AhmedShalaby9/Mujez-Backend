@@ -817,8 +817,19 @@ export class OfficeService {
         data.gardenArea = r.data.gardenArea ?? null;
       }
       const next = r?.status ?? "available";
+      // Booked and rented follow their deal; so does a sale closed through a
+      // deal. A property marked sold by hand can be changed back.
+      const soldByDeal =
+        next === "sold" &&
+        !!r &&
+        !!(
+          await c.query(
+            "SELECT 1 FROM tenant.office_deals WHERE company_id=$1 AND property_id=$2 AND status='sold' LIMIT 1",
+            [p.companyId, id],
+          )
+        ).rowCount;
       if (
-        ["booked", "rented", "sold"].includes(next) &&
+        (["booked", "rented"].includes(next) || soldByDeal) &&
         status &&
         status !== next
       )
