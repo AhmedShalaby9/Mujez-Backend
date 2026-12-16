@@ -102,6 +102,11 @@ export const FINISHING_TYPES = [
   "Super Lux",
   "Ultra Super Lux",
 ];
+/** "a,b,c" (or repeated query params) as a list of trimmed values. */
+const commaList = ({ value }: { value: unknown }) =>
+  (Array.isArray(value) ? value : String(value ?? "").split(","))
+    .map((v) => String(v).trim())
+    .filter(Boolean);
 export class SalesQuery {
   @IsOptional()
   @Matches(/^(0|[1-9][0-9]{0,17})$/)
@@ -153,6 +158,94 @@ export class SalesQuery {
   @IsIn(["active", "archived", "all"])
   @ApiPropertyOptional({ type: String })
   archived?: string;
+  /** The project the client asked about. */
+  @IsOptional() @IsUUID() @ApiPropertyOptional() projectId?: string;
+  /** Where the contact came from (lead source / cold-call source). */
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  @Transform(trim)
+  @ApiPropertyOptional({ type: String })
+  source?: string;
+  /** No activity for at least this many days. */
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(365)
+  @ApiPropertyOptional({ type: Number })
+  idleDays?: number;
+  /** Follow-ups by Cairo day: overdue (before today), today, due (today or
+   * earlier), week (the next 7 days), none (no follow-up set). */
+  @IsOptional()
+  @IsIn(["due", "overdue", "today", "week", "none"])
+  @ApiPropertyOptional({ enum: ["due", "overdue", "today", "week", "none"] })
+  followUp?: string;
+  /** Several at once, comma separated: salespeople, statuses, sources,
+   * projects and unit types. */
+  @IsOptional()
+  @Transform(commaList)
+  @IsArray()
+  @ArrayMaxSize(100)
+  @IsUUID("all", { each: true })
+  @ApiPropertyOptional({ type: String, description: "Comma-separated user ids" })
+  ownerIds?: string[];
+  @IsOptional()
+  @Transform(commaList)
+  @IsArray()
+  @ArrayMaxSize(50)
+  @IsIn(BROKERAGE_LEAD_STATUSES, { each: true })
+  @ApiPropertyOptional({ type: String, description: "Comma-separated lead statuses" })
+  leadStatuses?: string[];
+  @IsOptional()
+  @Transform(commaList)
+  @IsArray()
+  @ArrayMaxSize(100)
+  @IsString({ each: true })
+  @MaxLength(120, { each: true })
+  @ApiPropertyOptional({ type: String, description: "Comma-separated sources" })
+  sources?: string[];
+  @IsOptional()
+  @Transform(commaList)
+  @IsArray()
+  @ArrayMaxSize(100)
+  @IsUUID("all", { each: true })
+  @ApiPropertyOptional({ type: String, description: "Comma-separated project ids" })
+  projectIds?: string[];
+  @IsOptional()
+  @Transform(commaList)
+  @IsArray()
+  @ArrayMaxSize(50)
+  @IsIn(UNIT_TYPES, { each: true })
+  @ApiPropertyOptional({ type: String, description: "Comma-separated unit types" })
+  unitTypes?: string[];
+  /** Created on or after / on or before this Cairo date (YYYY-MM-DD). */
+  @IsOptional()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  @ApiPropertyOptional({ type: String })
+  createdFrom?: string;
+  @IsOptional()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  @ApiPropertyOptional({ type: String })
+  createdTo?: string;
+  /** A unit type named in what the client wants (free text). */
+  @IsOptional()
+  @IsIn(UNIT_TYPES)
+  @ApiPropertyOptional({ type: String })
+  unitType?: string;
+  /** With (true) or without (false) a deal. */
+  @IsOptional()
+  @IsIn(["true", "false"])
+  @ApiPropertyOptional({ enum: ["true", "false"] })
+  hasDeal?: string;
+}
+/** The pipeline list: the sales filters plus leads-only / cold-calls-only.
+ * Kept out of SalesQuery, whose subclasses (documents) use `kind` themselves. */
+export class PipelineQuery extends SalesQuery {
+  @IsOptional()
+  @IsIn(["lead", "cold_call"])
+  @ApiPropertyOptional({ enum: ["lead", "cold_call"] })
+  kind?: string;
 }
 export class SalesRequest {
   @IsUUID()

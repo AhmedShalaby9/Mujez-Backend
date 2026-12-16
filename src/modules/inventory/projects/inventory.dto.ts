@@ -30,7 +30,7 @@ export class InventoryQuery extends SalesQuery {
   @ApiPropertyOptional()
   listing?: string;
   @IsOptional() @IsUUID() @ApiPropertyOptional() buildingId?: string;
-  @IsOptional() @IsUUID() @ApiPropertyOptional() projectId?: string;
+  // projectId comes from SalesQuery (same rule: an optional project id).
 }
 export class InventoryRevision extends SalesRequest {
   @IsInt() @Min(0) @ApiProperty() declare version: number;

@@ -138,11 +138,13 @@ function filters(p: Principal, q: SalesQuery, board = false) {
     where = ["l.company_id=$1"];
   const own = ownWhere(p, args, "l.owner_user_id");
   if (own) where.push(own);
-  if (board || q.archived !== "all")
+  // The board shows active leads unless archived ones are asked for.
+  const archived = q.archived ?? "active";
+  if (archived !== "all")
     where.push(
-      board || q.archived !== "archived"
-        ? "l.archived_at IS NULL"
-        : "l.archived_at IS NOT NULL",
+      archived === "archived"
+        ? "l.archived_at IS NOT NULL"
+        : "l.archived_at IS NULL",
     );
   if (q.budgetMinMinor) {
     args.push(q.budgetMinMinor);
@@ -173,6 +175,70 @@ function filters(p: Principal, q: SalesQuery, board = false) {
   if (q.leadStatus) {
     args.push(q.leadStatus);
     where.push("l.brokerage_status=$" + args.length);
+  }
+  if (q.projectId) {
+    args.push(q.projectId);
+    where.push("l.project_id=$" + args.length);
+  }
+  if (q.source) {
+    args.push(q.source);
+    where.push("l.source=$" + args.length);
+  }
+  if (q.idleDays) {
+    args.push(q.idleDays);
+    where.push(
+      `coalesce((SELECT max(a.created_at) FROM tenant.lead_activities a WHERE a.company_id=l.company_id AND a.lead_id=l.id),l.stage_changed_at,l.created_at)<now()-make_interval(days=>$${args.length}::int)`,
+    );
+  }
+  if (q.followUp) {
+    const today = "(now() AT TIME ZONE 'Africa/Cairo')::date";
+    const open =
+      "FROM tenant.tasks t WHERE t.company_id=l.company_id AND t.lead_id=l.id AND t.status='open'";
+    const when = {
+      overdue: `t.due_date<${today}`,
+      today: `t.due_date=${today}`,
+      due: `t.due_date<=${today}`,
+      week: `t.due_date>=${today} AND t.due_date<${today}+7`,
+    }[q.followUp as "overdue" | "today" | "due" | "week"];
+    where.push(
+      q.followUp === "none"
+        ? `NOT EXISTS(SELECT 1 ${open})`
+        : `EXISTS(SELECT 1 ${open} AND ${when})`,
+    );
+  }
+  // Several at once (comma lists).
+  const any = (column: string, values: string[] | undefined, cast = "text") => {
+    if (!values?.length) return;
+    args.push(values);
+    where.push(`${column}=ANY($${args.length}::${cast}[])`);
+  };
+  any("l.owner_user_id", q.ownerIds, "uuid");
+  any("l.brokerage_status", q.leadStatuses);
+  any("l.source", q.sources);
+  any("l.project_id", q.projectIds, "uuid");
+  if (q.unitTypes?.length) {
+    args.push(q.unitTypes.map((t) => "%" + t.replace(/[\\%_]/g, "\\$&") + "%"));
+    where.push(
+      `(l.want->>'en' ILIKE ANY($${args.length}::text[]) OR l.want->>'ar' ILIKE ANY($${args.length}::text[]))`,
+    );
+  }
+  if (q.createdFrom) {
+    args.push(q.createdFrom);
+    where.push(`(l.created_at AT TIME ZONE 'Africa/Cairo')::date>=$${args.length}::date`);
+  }
+  if (q.createdTo) {
+    args.push(q.createdTo);
+    where.push(`(l.created_at AT TIME ZONE 'Africa/Cairo')::date<=$${args.length}::date`);
+  }
+  if (q.unitType) {
+    args.push("%" + q.unitType.replace(/[\\%_]/g, "\\$&") + "%");
+    where.push(
+      `(l.want->>'en' ILIKE $${args.length} OR l.want->>'ar' ILIKE $${args.length})`,
+    );
+  }
+  if (q.hasDeal) {
+    const deal = `(EXISTS(SELECT 1 FROM tenant.opportunities od WHERE od.company_id=l.company_id AND od.lead_id=l.id) OR EXISTS(SELECT 1 FROM tenant.brokerage_deals bd WHERE bd.company_id=l.company_id AND bd.lead_id=l.id AND bd.status<>'cancelled'))`;
+    where.push(q.hasDeal === "true" ? deal : "NOT " + deal);
   }
   if (q.q) {
     args.push("%" + q.q.replace(/[\\%_]/g, "\\$&") + "%");
@@ -944,7 +1010,7 @@ export class SalesService {
       async (c) => {
         const rows = (
           await c.query(
-            `SELECT coalesce(o.id,l.id) AS id,o.id AS opportunity_id,coalesce(o.public_id,l.public_id) AS public_id,l.id AS lead_id,o.title,o.deal_type,o.value_minor::text AS value_minor,o.version,l.public_id AS lead_ref,l.name AS contact,l.owner_user_id,u.name AS owner_name,l.stage,l.brokerage_status,l.segment,l.stage_changed_at,l.version AS lead_version,o.seed_key,l.seed_key AS lead_seed_key,(SELECT a.details->>'note' FROM tenant.lead_activities a WHERE a.company_id=l.company_id AND a.lead_id=l.id AND a.details ? 'note' ORDER BY a.created_at DESC LIMIT 1) AS last_comment${boardFrom} WHERE ${boardWhere} ORDER BY coalesce(o.created_at,l.assigned_at,l.created_at) DESC,l.id LIMIT $${args.length + 1} OFFSET $${args.length + 2}`,
+            `SELECT coalesce(o.id,l.id) AS id,o.id AS opportunity_id,coalesce(o.public_id,l.public_id) AS public_id,l.id AS lead_id,o.title,o.deal_type,o.value_minor::text AS value_minor,o.version,l.public_id AS lead_ref,l.name AS contact,l.owner_user_id,u.name AS owner_name,l.stage,l.brokerage_status,l.segment,l.stage_changed_at,l.version AS lead_version,o.seed_key,l.seed_key AS lead_seed_key,(SELECT a.details->>'note' FROM tenant.lead_activities a WHERE a.company_id=l.company_id AND a.lead_id=l.id AND a.details ? 'note' ORDER BY a.created_at DESC LIMIT 1) AS last_comment,coalesce((SELECT max(a.created_at) FROM tenant.lead_activities a WHERE a.company_id=l.company_id AND a.lead_id=l.id),l.stage_changed_at,l.created_at) AS last_activity_at,(SELECT min(t.due_date)::text FROM tenant.tasks t WHERE t.company_id=l.company_id AND t.lead_id=l.id AND t.status='open') AS follow_up_on,l.archived_at${boardFrom} WHERE ${boardWhere} ORDER BY coalesce(o.created_at,l.assigned_at,l.created_at) DESC,l.id LIMIT $${args.length + 1} OFFSET $${args.length + 2}`,
             [...args, q.limit, (q.page - 1) * q.limit],
           )
         ).rows;
@@ -976,6 +1042,10 @@ export class SalesService {
             leadVersion: r.lead_version,
             sample: !!(r.seed_key || r.lead_seed_key),
             lastComment: r.last_comment ?? null,
+            lastActivityAt: iso(r.last_activity_at),
+            /** The earliest open follow-up (task) date, YYYY-MM-DD. */
+            followUpOn: r.follow_up_on ?? null,
+            archived: !!r.archived_at,
           })),
           total: stats.reduce((n, r) => n + r.count, 0),
           stats: boardStages.map((stage) => ({
@@ -992,6 +1062,48 @@ export class SalesService {
       },
       true,
     );
+  }
+  /** What the pipeline filters can offer: people, teams, projects, sources,
+   * campaigns and unit types the user can see. */
+  async pipelineFilterOptions(p: Principal) {
+    await this.access(p, "pipeline.read");
+    const visible = visibleUsers(p);
+    return this.db.tenant(p.companyId!, async (c) => ({
+      owners:
+        p.scope === "own"
+          ? []
+          : (
+              await c.query(
+                "SELECT u.id,u.name FROM tenant.users u JOIN tenant.roles r ON r.company_id=u.company_id AND r.id=u.role_id WHERE u.company_id=$1 AND u.status='active' AND u.deleted_at IS NULL AND 'leads.read'=ANY(r.permissions) AND ($2::uuid[] IS NULL OR u.id=ANY($2::uuid[])) ORDER BY u.name,u.id LIMIT 1000",
+                [p.companyId, visible],
+              )
+            ).rows,
+      teams: p.scope === "own" ? [] : await filterTeams(c, p),
+      projects: (
+        await c.query(
+          "SELECT id,name FROM tenant.projects WHERE company_id=$1 AND archived_at IS NULL ORDER BY name->>'en',id LIMIT 500",
+          [p.companyId],
+        )
+      ).rows,
+      // Lead sources and cold-call sources of the records this user can see.
+      sources: (
+        await c.query(
+          `SELECT DISTINCT source FROM (
+             SELECT l.source FROM tenant.leads l WHERE l.company_id=$1 AND ($2::uuid[] IS NULL OR l.owner_user_id=ANY($2::uuid[]))
+             UNION ALL
+             SELECT cc.source FROM tenant.cold_calls cc WHERE cc.company_id=$1 AND cc.pipeline_status IS NOT NULL AND ($2::uuid[] IS NULL OR cc.owner_user_id=ANY($2::uuid[]))
+           ) s WHERE coalesce(btrim(source),'')<>'' ORDER BY source LIMIT 500`,
+          [p.companyId, visible],
+        )
+      ).rows.map((r) => r.source as string),
+      campaigns: (
+        await c.query(
+          "SELECT id,name FROM tenant.marketing_campaigns WHERE company_id=$1 AND archived_at IS NULL ORDER BY created_at DESC,id LIMIT 500",
+          [p.companyId],
+        )
+      ).rows,
+      unitTypes: UNIT_TYPES,
+    }));
   }
   async leadOptions(p: Principal, q: SalesQuery) {
     await this.access(p, "pipeline.read");
