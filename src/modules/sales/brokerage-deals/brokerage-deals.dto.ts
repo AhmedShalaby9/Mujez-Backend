@@ -24,6 +24,8 @@ export class DealDocumentInput {
 }
 export class DealDocumentDelete {
   @IsInt() @Min(0) version!: number;
+  /** The dashboard sends one with every write; the app doesn't. Both are fine. */
+  @IsOptional() @IsUUID() @ApiPropertyOptional() requestId?: string;
 }
 export class DealInput extends SalesRequest {
   @IsUUID() @ApiProperty() leadId!: string;
