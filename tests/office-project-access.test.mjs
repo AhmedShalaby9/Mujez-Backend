@@ -27,9 +27,15 @@ async function employee(name, role = "agent") {
       [i.accountId],
     )
   ).rows[0];
-  return new SessionService(h.database, {
+  const profile = await new SessionService(h.database, {
     consume: async () => true,
   }).employeeProfile(account);
+  // Agents see no projects until granted; these fixtures start with all of them.
+  await h.db.query(
+    "INSERT INTO tenant.office_agent_permissions(company_id,user_id,all_cities) VALUES($1,$2,true) ON CONFLICT DO NOTHING",
+    [profile.companyId, profile.id],
+  );
+  return profile;
 }
 const clientData = (projectIds, more = {}) => ({
   name: "Client " + ++seq,
@@ -98,7 +104,24 @@ afterEach(() => {
   h.state.principal = owner;
 });
 
-test("without a limit nothing changes", async () => {
+test("an agent with nothing granted sees no projects; all projects shows everything", async () => {
+  // Nothing saved for this agent yet: no projects until the admin grants some.
+  await h.db.query(
+    "DELETE FROM tenant.office_agent_permissions WHERE company_id=$1 AND user_id=$2",
+    [agent.companyId, agent.id],
+  );
+  h.state.principal = owner;
+  const fresh = (await h.get(`office/agents/${agent.id}/permissions`)).body;
+  assert.equal(fresh.allCities, false);
+  assert.deepEqual(fresh.cityIds, []);
+  h.state.principal = agent;
+  const none = (await h.get("office/options")).body;
+  assert.equal(none.restrictedProjects, true);
+  assert.equal(none.cities.length, 0);
+  // Only their own client without a project stays visible.
+  assert.deepEqual(await ids("office/clients"), [extra]);
+  // Granting "all projects" opens everything again.
+  await grant(agent, null);
   h.state.principal = agent;
   assert.deepEqual(await ids("office/clients"), [mine, theirs, extra].sort());
   const options = (await h.get("office/options")).body;
@@ -223,4 +246,21 @@ test("tasks and team lead views follow the same limit", async () => {
   );
   assert.equal(choices.includes(theirs), false);
   assert.equal(choices.includes(mine), true);
+});
+
+test("granted projects are named in the audit log, and nothing granted shows no properties", async () => {
+  await grant(agent, [projects.North]);
+  const logged = (
+    await h.db.query(
+      "SELECT after FROM tenant.audit_logs WHERE company_id=$1 AND action='office.agent_permissions.updated' AND resource_id=$2 ORDER BY at DESC LIMIT 1",
+      [owner.companyId, agent.id],
+    )
+  ).rows[0].after;
+  assert.equal(logged.allCities, false);
+  assert.equal(logged.projects.length, 1);
+  // No projects at all: none of the office's properties show.
+  await grant(agent, []);
+  h.state.principal = agent;
+  assert.deepEqual(await ids("office/properties"), []);
+  await grant(agent, null);
 });

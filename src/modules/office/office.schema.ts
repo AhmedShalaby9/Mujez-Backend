@@ -243,7 +243,8 @@ export const agentPermissionsSchema = z
     addProperty: z.boolean().default(true),
     editData: z.boolean().default(true),
     deleteProperties: z.boolean().default(false),
-    allCities: z.boolean().default(true),
+    /** All projects; otherwise only cityIds (none = no projects). */
+    allCities: z.boolean().default(false),
     cityIds: z.array(z.uuid()).max(500).default([]),
   })
   .strict();

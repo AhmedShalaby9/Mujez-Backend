@@ -26,9 +26,15 @@ async function employee(name, role = "agent") {
       [i.accountId],
     )
   ).rows[0];
-  return new SessionService(h.database, {
+  const profile = await new SessionService(h.database, {
     consume: async () => true,
   }).employeeProfile(account);
+  // Agents see no projects until granted; these fixtures start with all of them.
+  await h.db.query(
+    "INSERT INTO tenant.office_agent_permissions(company_id,user_id,all_cities) VALUES($1,$2,true) ON CONFLICT DO NOTHING",
+    [profile.companyId, profile.id],
+  );
+  return profile;
 }
 /** Offices have had only admins and agents since migration 096, which turned
  * office team leads into agents. The office still honours older team data, so
