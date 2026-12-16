@@ -4,6 +4,12 @@ import { SalesService } from "../../../sales/leads/sales.service.js";
 import type { Principal } from "../../../../common/auth/access.js";
 import { TEAM_MEMBER_ROLES } from "../../../../common/auth/company-roles.js";
 import { teamSnapshot, type Metric } from "../insights/team-snapshot.js";
+import {
+  coldCallStats,
+  emptyCold,
+  sumCold,
+  actionRate,
+} from "./company-cold-calls.js";
 const counts = [
   "leads",
   "openLeads",
@@ -362,6 +368,80 @@ export class CompanySnapshotService {
               k.endsWith("Minor") ? "money" : "count",
               { teamKey: t.key },
             );
+        const cold = await coldCallStats(
+          c,
+          p.companyId!,
+          clock.since,
+          clock.today,
+        );
+        const coldOf = (id: string) => cold.byUser.get(id) ?? emptyCold();
+        const coldMembers = members
+          .map((m: any) => {
+            const r = coldOf(m.id);
+            return {
+              id: m.id,
+              key: m.key,
+              name: m.name,
+              role: m.role,
+              status: m.status,
+              teamId: m.teamId,
+              ...r,
+              actionRate: actionRate(r),
+            };
+          })
+          .filter(
+            (m: any) =>
+              (TEAM_MEMBER_ROLES as readonly string[]).includes(m.role) ||
+              Object.entries(m).some(
+                ([k, v]) => k !== "actionRate" && typeof v === "number" && v > 0,
+              ),
+          );
+        const coldTeams = teams.map((t: any) => {
+          const r = sumCold(
+            rows
+              .filter((u) =>
+                t.id === null
+                  ? u.id !== null && !groups.some((g: any) => g.id === u.team_id)
+                  : u.team_id === t.id,
+              )
+              .map((u) => coldOf(u.id)),
+          );
+          return { id: t.id, key: t.key, name: t.name, ...r, actionRate: actionRate(r) };
+        });
+        const coldSummary = sumCold([...cold.byUser.values()]);
+        add("cold.open", "Open cold calls", "كولد كولز مفتوحة", cold.open);
+        add(
+          "cold.waiting",
+          "Cold calls not assigned or returned",
+          "كولد كولز غير موزعة أو مرتجعة",
+          cold.waiting,
+        );
+        add(
+          "cold.untouched",
+          "Assigned cold calls not worked on yet",
+          "كولد كولز موزعة لم يُعمل عليها بعد",
+          coldSummary.untouched,
+        );
+        add(
+          "cold.callbacks_due",
+          "Cold-call callbacks due",
+          "مكالمات متابعة مستحقة",
+          coldSummary.callbacksDue,
+        );
+        add("period.cold_calls", "Cold calls made", "كولد كولز تمت", coldSummary.calls);
+        add(
+          "period.cold_converted",
+          "Cold calls turned into leads",
+          "كولد كولز تحولت لعملاء",
+          coldSummary.converted,
+        );
+        if (cold.pullEnabled)
+          add(
+            "period.cold_pulled",
+            "Cold calls pulled by members",
+            "كولد كولز سحبها الأعضاء",
+            coldSummary.pulled,
+          );
         const contractRevision = (
           await c.query(
             "SELECT count(*)::int n,coalesce(sum(version),0)::text versions FROM tenant.contracts WHERE company_id=$1",
@@ -378,6 +458,15 @@ export class CompanySnapshotService {
           focusTeams,
           metrics,
           unassigned,
+          coldCalls: {
+            pullEnabled: cold.pullEnabled,
+            open: cold.open,
+            waiting: cold.waiting,
+            added: cold.added,
+            summary: { ...coldSummary, actionRate: actionRate(coldSummary) },
+            members: coldMembers,
+            teams: coldTeams,
+          },
           revision: [
             ...core.revision,
             { kind: "contracts", ...contractRevision },
