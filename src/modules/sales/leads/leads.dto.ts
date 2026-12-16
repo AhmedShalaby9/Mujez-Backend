@@ -153,6 +153,47 @@ export class SalesQuery {
   @IsIn(["active", "archived", "all"])
   @ApiPropertyOptional({ type: String })
   archived?: string;
+  /** The project the client asked about. */
+  @IsOptional() @IsUUID() @ApiPropertyOptional() projectId?: string;
+  /** Where the contact came from (lead source / cold-call source). */
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  @Transform(trim)
+  @ApiPropertyOptional({ type: String })
+  source?: string;
+  /** No activity for at least this many days. */
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(365)
+  @ApiPropertyOptional({ type: Number })
+  idleDays?: number;
+  /** due: a follow-up due today or earlier; overdue: before today (Cairo). */
+  @IsOptional()
+  @IsIn(["due", "overdue"])
+  @ApiPropertyOptional({ enum: ["due", "overdue"] })
+  followUp?: string;
+  /** Created on or after / on or before this Cairo date (YYYY-MM-DD). */
+  @IsOptional()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  @ApiPropertyOptional({ type: String })
+  createdFrom?: string;
+  @IsOptional()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  @ApiPropertyOptional({ type: String })
+  createdTo?: string;
+  /** A unit type named in what the client wants (free text). */
+  @IsOptional()
+  @IsIn(UNIT_TYPES)
+  @ApiPropertyOptional({ type: String })
+  unitType?: string;
+  /** With (true) or without (false) a deal. */
+  @IsOptional()
+  @IsIn(["true", "false"])
+  @ApiPropertyOptional({ enum: ["true", "false"] })
+  hasDeal?: string;
 }
 export class SalesRequest {
   @IsUUID()
