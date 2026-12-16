@@ -129,7 +129,8 @@ export class OfficeService {
         addProperty: true,
         editData: true,
         deleteProperties: false,
-        allCities: true,
+        // Nothing until the admin grants projects.
+        allCities: false,
         cityIds: [] as string[],
       };
     const cityIds = row.all_cities
@@ -574,6 +575,15 @@ export class OfficeService {
         editData: x.editData,
         deleteProperties: x.deleteProperties,
         allCities: x.allCities,
+        // Which projects, by name, so the audit log shows what was granted.
+        projects: x.allCities
+          ? []
+          : (
+              await c.query(
+                "SELECT name_en FROM tenant.office_cities WHERE company_id=$1 AND id=ANY($2::uuid[]) ORDER BY name_en",
+                [p.companyId, x.cityIds],
+              )
+            ).rows.map((r) => r.name_en as string),
       });
       return { version: next };
     });
