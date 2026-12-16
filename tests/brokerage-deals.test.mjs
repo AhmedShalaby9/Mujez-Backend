@@ -204,6 +204,36 @@ test("sales deal waits for admin approval; approved contracted deal closes the l
   );
 });
 
+test("only admins delete scoped deal files, with version checks and audit", async () => {
+  h.state.principal = owner;
+  const created = (await h.post("brokerage/deals", deal())).body;
+  const detail = (await h.get(`brokerage/deals/${created.id}`)).body;
+  const docId = detail.documents[0].id;
+  const path = `brokerage/deals/${created.id}/documents/${docId}/delete`;
+  h.state.principal = agent;
+  await h.post(path, { version: detail.version }, 403);
+  h.state.principal = owner;
+  await h.post(path, {}, 400);
+  h.state.principal = { ...owner, companyId: h.principals[1].companyId };
+  await h.post(path, { version: detail.version }, 404);
+  h.state.principal = owner;
+  await h.post(path, { version: detail.version + 1 }, 409);
+  await h.post(`brokerage/deals/${created.id}/documents/${randomUUID()}/delete`, { version: detail.version }, 404);
+  const removed = await h.post(path, { version: detail.version });
+  assert.equal(removed.body.deleted, true);
+  assert.equal(removed.body.version, detail.version + 1);
+  const audit = (await h.db.query("SELECT actor_user_id FROM tenant.audit_logs WHERE company_id=$1 AND resource_id=$2 AND action='brokerage.deal.document_deleted'", [owner.companyId, created.id])).rows;
+  assert.equal(audit.length, 1);
+  assert.equal(audit[0].actor_user_id, owner.id);
+  await h.get(`brokerage/deals/${created.id}/documents/${docId}`, 404);
+  assert.equal((await h.get(`brokerage/deals/${created.id}`)).body.documents.length, 0);
+  h.state.principal = agent;
+  const second = (await h.post("brokerage/deals", deal())).body;
+  const secondDetail = (await h.get(`brokerage/deals/${second.id}`)).body;
+  h.state.principal = { ...agent, role: "sales_manager", roles: ["sales_manager", "sales_admin"], scope: "company" };
+  await h.post(`brokerage/deals/${second.id}/documents/${secondDetail.documents[0].id}/delete`, { version: secondDetail.version });
+});
+
 test("Sales Admin assigned as an additional role can approve a deal", async () => {
   h.state.principal = agent;
   const created = (await h.post("brokerage/deals", deal())).body;

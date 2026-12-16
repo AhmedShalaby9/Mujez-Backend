@@ -605,6 +605,33 @@ export class BrokerageDealsService {
       };
     });
   }
+  async deleteDocument(p: Principal, id: string, documentId: string, version: number) {
+    await this.access(p, true);
+    if (!canApprove(p)) throw new ForbiddenException("Admin or Sales Admin required");
+    const result = await this.db.tenant(p.companyId!, async (c) => {
+      const old = await this.row(c, p, id, true);
+      if (old.version !== version) throw new ConflictException("Deal changed. Refresh before deleting");
+      const doc = (await c.query(
+        "DELETE FROM tenant.brokerage_deal_documents WHERE company_id=$1 AND deal_id=$2 AND id=$3 RETURNING file_name,kind,storage_key",
+        [p.companyId, id, documentId],
+      )).rows[0];
+      if (!doc) throw new NotFoundException("Document not found");
+      await c.query("UPDATE tenant.brokerage_deals SET version=version+1,approved_version=CASE WHEN approval_status='approved' THEN version+1 ELSE approved_version END,updated_at=now() WHERE company_id=$1 AND id=$2", [p.companyId, id]);
+      const current = await this.row(c, p, id);
+      await this.event(c, p, current, "updated");
+      await recordTenantEvent(c, {
+        companyId: p.companyId!, actorId: p.id, action: "brokerage.deal.document_deleted",
+        resourceType: "brokerage_deal", resourceId: id,
+        before: { documentId, fileName: doc.file_name, kind: doc.kind },
+        payload: { documentId, fileName: doc.file_name, kind: doc.kind },
+      });
+      return { storageKey: doc.storage_key, version: current.version };
+    });
+    // Metadata and audit must commit before removing the object, so a failed
+    // transaction can never leave an existing attachment pointing to missing data.
+    if (result.storageKey) await r2Storage.delete(result.storageKey);
+    return { deleted: true, version: result.version };
+  }
   async document(p: Principal, id: string, documentId: string) {
     await this.access(p);
     p = readAs(p);
