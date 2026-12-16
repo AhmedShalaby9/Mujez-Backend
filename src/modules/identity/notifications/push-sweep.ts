@@ -30,7 +30,7 @@ const HEADINGS: Record<string, [string, string]> = {
   "lead.status_changed_by_other": ["Lead status changed", "تغيرت حالة العميل"],
   "lead.commented": ["New comment", "تعليق جديد"],
   "task.assigned": ["New task", "مهمة جديدة"],
-  "cold_calls.assigned": ["Cold calls", "مكالمات باردة"],
+  "cold_calls.assigned": ["Cold calls", "كولد كولز"],
   "cold_call.commented": ["New comment", "تعليق جديد"],
   "cold_call.callback_due": ["Callback due", "موعد معاودة"],
   "brokerage.deal.created": ["Deals", "الصفقات"],
