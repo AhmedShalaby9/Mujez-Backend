@@ -35,9 +35,9 @@ export const actionRate = (r: ColdRow) =>
 
 const FROM = "($2::date::timestamp AT TIME ZONE 'Africa/Cairo')";
 const TO = "(($3::date+1)::timestamp AT TIME ZONE 'Africa/Cairo')";
-const OPEN =
+export const COLD_OPEN =
   "cc.lead_id IS NULL AND cc.returned_at IS NULL AND coalesce(cc.outcome,'') NOT IN ('not_interested','wrong_number','closed_outside') AND coalesce(cc.pipeline_status,'') NOT IN ('closed_outside','wrong_number','non_potential')";
-const TOUCHED =
+export const COLD_TOUCHED =
   "(cc.last_called_at IS NOT NULL OR cc.outcome IS NOT NULL OR cc.pipeline_status IS NOT NULL OR cc.follow_up_at IS NOT NULL)";
 
 export async function coldCallStats(
@@ -50,10 +50,10 @@ export async function coldCallStats(
   const queue = (
     await c.query(
       `SELECT cc.owner_user_id AS id,count(*)::int AS assigned,
-        count(*) FILTER(WHERE ${TOUCHED})::int AS actioned,
-        count(*) FILTER(WHERE NOT ${TOUCHED})::int AS untouched,
+        count(*) FILTER(WHERE ${COLD_TOUCHED})::int AS actioned,
+        count(*) FILTER(WHERE NOT ${COLD_TOUCHED})::int AS untouched,
         count(*) FILTER(WHERE cc.follow_up_at<=now())::int AS "callbacksDue"
-       FROM tenant.cold_calls cc WHERE cc.company_id=$1 AND cc.owner_user_id IS NOT NULL AND ${OPEN}
+       FROM tenant.cold_calls cc WHERE cc.company_id=$1 AND cc.owner_user_id IS NOT NULL AND ${COLD_OPEN}
        GROUP BY cc.owner_user_id`,
       [companyId],
     )
@@ -89,8 +89,8 @@ export async function coldCallStats(
   ).rows;
   const company = (
     await c.query(
-      `SELECT count(*) FILTER(WHERE ${OPEN})::int AS open,
-        count(*) FILTER(WHERE ${OPEN.replace("cc.returned_at IS NULL", "true")} AND (cc.owner_user_id IS NULL OR cc.returned_at IS NOT NULL))::int AS waiting,
+      `SELECT count(*) FILTER(WHERE ${COLD_OPEN})::int AS open,
+        count(*) FILTER(WHERE ${COLD_OPEN.replace("cc.returned_at IS NULL", "true")} AND (cc.owner_user_id IS NULL OR cc.returned_at IS NOT NULL))::int AS waiting,
         count(*) FILTER(WHERE cc.created_at>=${FROM} AND cc.created_at<${TO})::int AS added,
         (SELECT coalesce(bool_or(pull_enabled),false) FROM tenant.cold_call_settings WHERE company_id=$1) AS "pullEnabled"
        FROM tenant.cold_calls cc WHERE cc.company_id=$1`,
