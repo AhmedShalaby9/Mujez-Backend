@@ -32,7 +32,8 @@ export class PipelineController {
   @Get() async list(@Req() req: AuthRequest, @Query() q: SalesQuery) {
     const result = await this.service.pipeline(req.principal, q);
     if (q.page > 1) return result;
-    const coldCalls = await this.coldCalls.boardItems(req.principal);
+    // The same filters narrow the cold calls on the board.
+    const coldCalls = await this.coldCalls.boardItems(req.principal, q);
     return {
       ...result,
       items: [
@@ -73,6 +74,9 @@ export class PipelineController {
       })),
       total: result.total + coldCalls.length,
     };
+  }
+  @Get("filter-options") filterOptions(@Req() req: AuthRequest) {
+    return this.service.pipelineFilterOptions(req.principal);
   }
   @Get("lead-options") options(
     @Req() req: AuthRequest,
