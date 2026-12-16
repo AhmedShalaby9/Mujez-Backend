@@ -1120,3 +1120,22 @@ test("office My team returns current scoped clients, tasks and exact office perf
   await h.get("office/my-team/performance", 404);
   await h.get("office/my-team/clients", 404);
 });
+
+test("a garden and its area are saved, kept when an older app edits without them, and removed on request", async () => {
+  h.state.principal = owner;
+  const created = await createProperty({ garden: true, gardenArea: 60 });
+  assert.equal(created.data.garden, true);
+  assert.equal(created.data.gardenArea, 60);
+  // An app that doesn't know gardens sends the property without the fields.
+  await h.post("office/properties/" + created.id, req(property({ title: "Renamed" }), created.version));
+  const kept = (await h.get("office/properties/" + created.id)).body;
+  assert.equal(kept.data.garden, true);
+  assert.equal(kept.data.gardenArea, 60);
+  // Turning it off clears the area.
+  await h.post("office/properties/" + created.id, req(property({ title: "Renamed", garden: false }), kept.version));
+  const off = (await h.get("office/properties/" + created.id)).body;
+  assert.equal(off.data.garden, false);
+  assert.equal(off.data.gardenArea, null);
+  // A garden without its area is refused.
+  await h.post("office/properties", req(property({ garden: true })), 400);
+});

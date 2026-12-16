@@ -89,3 +89,20 @@ test("office property rejects invalid payment and furnished rent combinations", 
     false,
   );
 });
+
+test("a property with a garden needs the garden area; one without a garden has none", () => {
+  const plain = propertySchema.parse(base);
+  assert.equal(plain.garden, false);
+  assert.equal(plain.gardenArea, null);
+  const withGarden = propertySchema.parse({ ...base, garden: true, gardenArea: 85.5 });
+  assert.equal(withGarden.garden, true);
+  assert.equal(withGarden.gardenArea, 85.5);
+  for (const bad of [
+    { garden: true },
+    { garden: true, gardenArea: 0 },
+    { garden: true, gardenArea: -5 },
+    { garden: false, gardenArea: 40 },
+    { gardenArea: 40 },
+  ])
+    assert.equal(propertySchema.safeParse({ ...base, ...bad }).success, false, JSON.stringify(bad));
+});
