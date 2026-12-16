@@ -30,10 +30,21 @@ export class PipelineController {
    * page, since (unlike leads) they aren't paginated on their own and the
    * frontend accumulates pages as it loads more. */
   @Get() async list(@Req() req: AuthRequest, @Query() q: SalesQuery) {
-    const result = await this.service.pipeline(req.principal, q);
+    // kind: leads only, or cold calls only (no leads at all).
+    const all = await this.service.pipeline(req.principal, q);
+    const result =
+      q.kind === "cold_call"
+        ? {
+            ...all,
+            items: [],
+            total: 0,
+            stats: all.stats.map((s) => ({ ...s, count: 0, saleMinor: "0", unsetCount: 0 })),
+          }
+        : all;
     if (q.page > 1) return result;
     // The same filters narrow the cold calls on the board.
-    const coldCalls = await this.coldCalls.boardItems(req.principal, q);
+    const coldCalls =
+      q.kind === "lead" ? [] : await this.coldCalls.boardItems(req.principal, q);
     return {
       ...result,
       items: [

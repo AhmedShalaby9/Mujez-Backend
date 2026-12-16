@@ -181,6 +181,11 @@ export class SalesQuery {
   @IsIn(["due", "overdue", "today", "week", "none"])
   @ApiPropertyOptional({ enum: ["due", "overdue", "today", "week", "none"] })
   followUp?: string;
+  /** Pipeline only: leads, cold calls, or both (default). */
+  @IsOptional()
+  @IsIn(["lead", "cold_call"])
+  @ApiPropertyOptional({ enum: ["lead", "cold_call"] })
+  kind?: string;
   /** Several at once, comma separated: salespeople, statuses, sources,
    * projects and unit types. */
   @IsOptional()

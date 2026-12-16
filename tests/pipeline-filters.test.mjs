@@ -216,3 +216,12 @@ test("follow-up today, this week and none; each item says when it was last activ
   assert.equal(idle.followUpOn, shift(-1));
   assert.ok(Date.now() - Date.parse(idle.lastActivityAt) > 9 * 86400000);
 });
+
+test("leads only or cold calls only", async () => {
+  const cold = await board("kind=cold_call");
+  assert.ok(cold.length && cold.every((x) => x.startsWith("cc:")));
+  const leads = await board("kind=lead");
+  assert.ok(leads.length && leads.every((x) => !x.startsWith("cc:")));
+  const r = (await h.get("pipeline?kind=cold_call&limit=1")).body;
+  assert.equal(r.total, cold.length);
+});
