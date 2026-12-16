@@ -13,6 +13,7 @@ import type { AuthRequest } from "../../../common/auth/access.guard.js";
 import { SalesService } from "../leads/sales.service.js";
 import { ColdCallsService } from "../cold-calls/cold-calls.service.js";
 import {
+  PipelineQuery,
   SalesQuery,
   DealInput,
   DealUpdate,
@@ -29,7 +30,7 @@ export class PipelineController {
    * they're fetched separately and merged in here -- only on the first
    * page, since (unlike leads) they aren't paginated on their own and the
    * frontend accumulates pages as it loads more. */
-  @Get() async list(@Req() req: AuthRequest, @Query() q: SalesQuery) {
+  @Get() async list(@Req() req: AuthRequest, @Query() q: PipelineQuery) {
     // kind: leads only, or cold calls only (no leads at all).
     const all = await this.service.pipeline(req.principal, q);
     const result =
