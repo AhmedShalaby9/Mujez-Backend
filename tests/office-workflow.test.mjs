@@ -26,9 +26,15 @@ async function employee(name, role = "agent") {
       [i.accountId],
     )
   ).rows[0];
-  return new SessionService(h.database, {
+  const profile = await new SessionService(h.database, {
     consume: async () => true,
   }).employeeProfile(account);
+  // Agents see no projects until granted; these fixtures start with all of them.
+  await h.db.query(
+    "INSERT INTO tenant.office_agent_permissions(company_id,user_id,all_cities) VALUES($1,$2,true) ON CONFLICT DO NOTHING",
+    [profile.companyId, profile.id],
+  );
+  return profile;
 }
 /** Offices have had only admins and agents since migration 096, which turned
  * office team leads into agents. The office still honours older team data, so
@@ -350,7 +356,14 @@ test("cancellation releases stock and sale close creates no finance/commission r
     "office/deals/" + d.id,
     req({ action: "close", priceMinor: "100000000" }, 0),
   );
-  assert.equal((await h.get("office/properties/" + p.id)).body.status, "sold");
+  const closed = (await h.get("office/properties/" + p.id)).body;
+  assert.equal(closed.status, "sold");
+  // Sold through a closed deal: it can't be made available by hand.
+  await h.post(
+    "office/properties/" + p.id,
+    req(property({ title: closed.title, address: closed.data.address, status: "available" }), closed.version),
+    409,
+  );
   assert.equal(
     (
       await h.db.query(
@@ -1138,4 +1151,23 @@ test("a garden and its area are saved, kept when an older app edits without them
   assert.equal(off.data.gardenArea, null);
   // A garden without its area is refused.
   await h.post("office/properties", req(property({ garden: true })), 400);
+});
+
+test("a property sold outside the system can be marked sold by hand, filtered out, and changed back", async () => {
+  h.state.principal = owner;
+  const p = await createProperty();
+  const body = (more, version) => req(property({ title: p.title, address: p.data.address, ...more }), version);
+  await h.post("office/properties/" + p.id, body({ status: "sold" }, p.version));
+  const sold = (await h.get("office/properties/" + p.id)).body;
+  assert.equal(sold.status, "sold");
+  // The default list the clients ask for (available) leaves it out; a filter brings it back.
+  const available = (await h.get("office/properties?status=available&limit=100")).body.items.map((x) => x.id);
+  assert.equal(available.includes(p.id), false);
+  const soldOnes = (await h.get("office/properties?status=sold&limit=100")).body.items.map((x) => x.id);
+  assert.equal(soldOnes.includes(p.id), true);
+  // Marked by hand, so it can be made available again.
+  await h.post("office/properties/" + p.id, body({ status: "available" }, sold.version));
+  assert.equal((await h.get("office/properties/" + p.id)).body.status, "available");
+  // Booked or rented stays with its deal.
+  await h.post("office/properties", req(property({ status: "booked" })), 400);
 });

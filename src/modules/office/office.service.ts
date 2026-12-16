@@ -129,7 +129,8 @@ export class OfficeService {
         addProperty: true,
         editData: true,
         deleteProperties: false,
-        allCities: true,
+        // Nothing until the admin grants projects.
+        allCities: false,
         cityIds: [] as string[],
       };
     const cityIds = row.all_cities
@@ -574,6 +575,15 @@ export class OfficeService {
         editData: x.editData,
         deleteProperties: x.deleteProperties,
         allCities: x.allCities,
+        // Which projects, by name, so the audit log shows what was granted.
+        projects: x.allCities
+          ? []
+          : (
+              await c.query(
+                "SELECT name_en FROM tenant.office_cities WHERE company_id=$1 AND id=ANY($2::uuid[]) ORDER BY name_en",
+                [p.companyId, x.cityIds],
+              )
+            ).rows.map((r) => r.name_en as string),
       });
       return { version: next };
     });
@@ -817,8 +827,19 @@ export class OfficeService {
         data.gardenArea = r.data.gardenArea ?? null;
       }
       const next = r?.status ?? "available";
+      // Booked and rented follow their deal; so does a sale closed through a
+      // deal. A property marked sold by hand can be changed back.
+      const soldByDeal =
+        next === "sold" &&
+        !!r &&
+        !!(
+          await c.query(
+            "SELECT 1 FROM tenant.office_deals WHERE company_id=$1 AND property_id=$2 AND status='sold' LIMIT 1",
+            [p.companyId, id],
+          )
+        ).rowCount;
       if (
-        ["booked", "rented", "sold"].includes(next) &&
+        (["booked", "rented"].includes(next) || soldByDeal) &&
         status &&
         status !== next
       )

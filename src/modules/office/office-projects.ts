@@ -1,8 +1,9 @@
 import type { PoolClient } from "pg";
 import type { Principal } from "../../common/auth/access.js";
 
-/** The projects an office salesperson is limited to, or null when unrestricted
- * (company scope, no saved permissions, or "all projects"). */
+/** The projects an office salesperson may see, or null when unrestricted
+ * (company scope or "all projects"). Nothing saved yet means no projects:
+ * an agent sees other people's stock only once the admin grants projects. */
 export async function projectLimit(
   c: PoolClient,
   companyId: string,
@@ -14,7 +15,8 @@ export async function projectLimit(
       [companyId, userId],
     )
   ).rows[0];
-  return !row || row.all_cities ? null : (row.ids as string[]);
+  if (!row) return [];
+  return row.all_cities ? null : (row.ids as string[]);
 }
 export async function allowedProjects(c: PoolClient, p: Principal) {
   return p.scope === "company" ? null : projectLimit(c, p.companyId!, p.id);

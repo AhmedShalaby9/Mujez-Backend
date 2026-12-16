@@ -138,7 +138,9 @@ export const propertySchema = z
     photos: z.array(url).max(20).default([]),
     description: z.string().trim().max(4000).default(""),
     negotiable: z.boolean().default(false),
-    status: z.enum(["available", "withdrawn"]).optional(),
+    /** Set by hand: available, withdrawn, or sold (sold outside the system).
+     * Booked / rented, and sold through a closed deal, follow the deal. */
+    status: z.enum(["available", "withdrawn", "sold"]).optional(),
     responsibleId: z.uuid().optional(),
     duplicateReason: z.string().trim().min(10).max(500).optional(),
   })
@@ -243,7 +245,8 @@ export const agentPermissionsSchema = z
     addProperty: z.boolean().default(true),
     editData: z.boolean().default(true),
     deleteProperties: z.boolean().default(false),
-    allCities: z.boolean().default(true),
+    /** All projects; otherwise only cityIds (none = no projects). */
+    allCities: z.boolean().default(false),
     cityIds: z.array(z.uuid()).max(500).default([]),
   })
   .strict();
