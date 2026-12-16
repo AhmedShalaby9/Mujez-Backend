@@ -71,7 +71,13 @@ export class AccessGuard implements CanActivate {
           "Change your temporary password before accessing the workspace.",
       });
     if (!access.pools.includes(principal.pool)) throw new ForbiddenException();
-    if (access.permission && !principal.permissions.includes(access.permission))
+    // "a|b": any one of them (e.g. sales or Finance reading the same records).
+    if (
+      access.permission &&
+      !access.permission
+        .split("|")
+        .some((x) => principal.permissions.includes(x))
+    )
       throw new ForbiddenException();
     if (
       principal.workspace?.mode === "read" &&

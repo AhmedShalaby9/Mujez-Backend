@@ -103,6 +103,7 @@ const body = (status, extra = {}) => ({
   developerId: developer.id,
   projectId: project.id,
   unitValueMinor: "500000000",
+  developerCommissionBps: 500,
   details,
   documents:
     status === "contracted"
@@ -125,7 +126,7 @@ async function approvedContract() {
     await h.post(`brokerage/deals/${created.id}/decision`, {
       requestId: randomUUID(),
       version: 0,
-      decision: "approved",
+      decision: "approved", developerCommissionBps: 500,
     })
   ).body;
 }
@@ -140,9 +141,11 @@ test("a deal says why finance did not book it instead of failing silently", asyn
     requestId: randomUUID(),
     year: Number(today.slice(0, 4)),
   });
+  // No agreement for this developer: the percentage entered at approval
+  // books the claim anyway, so nothing is left unbooked.
   const noAgreement = await approvedContract();
-  assert.equal(noAgreement.financeNote, "no_developer_agreement");
-  assert.equal(noAgreement.developerClaimObligationId, null);
+  assert.equal(noAgreement.financeNote, null);
+  assert.ok(noAgreement.developerClaimObligationId);
 
   h.state.principal = owner;
   const party = (

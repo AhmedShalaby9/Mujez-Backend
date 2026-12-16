@@ -1,5 +1,10 @@
 import { canSee, visibleUsers } from "../../../common/auth/visibility.js";
 import {
+  financeReader,
+  readAs,
+  readsThroughFinance,
+} from "../../../common/auth/finance-reader.js";
+import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
@@ -174,6 +179,8 @@ function dto(r: any) {
     projectId: r.project_id,
     project: name(r.project_name),
     unitValueMinor: String(r.unit_value_minor),
+    /** The developer's commission in basis points; approvers only (see out()). */
+    developerCommissionBps: r.developer_commission_bps ?? null,
     developerClaimObligationId: r.developer_claim_obligation_id,
     /** Why finance did not book this deal (see FinanceNote), else null. */
     financeNote: r.finance_note ?? null,
@@ -190,6 +197,18 @@ function dto(r: any) {
     updatedAt: r.updated_at,
   };
 }
+/** A deal as its viewer may see it: the developer's commission is for approvers. */
+function out(p: Principal, r: any) {
+  const d = dto(r);
+  return canApprove(p) || financeReader(p)
+    ? d
+    : { ...d, developerCommissionBps: undefined };
+}
+/** Approving a contract needs the developer's commission, so Finance can book it. */
+const commissionRequired = () =>
+  new BadRequestException(
+    "Enter the developer commission percentage to approve this contract",
+  );
 /** Creation date windows, by Cairo calendar day. */
 const DAY = "(d.created_at AT TIME ZONE 'Africa/Cairo')::date";
 const TODAY = "(now() AT TIME ZONE 'Africa/Cairo')::date";
@@ -209,6 +228,9 @@ export class BrokerageDealsService {
   private async access(p: Principal, write = false) {
     if ((p.company?.type ?? p.workspace?.company.type) !== "brokerage")
       throw new ForbiddenException("Brokerage only");
+    // Finance staff read deals (Finance books from them) but never change them.
+    if (!write && readsThroughFinance(p))
+      return this.sales.access(p, "finance.read");
     await this.sales.access(p, write ? "leads.manage" : "leads.read");
   }
   private owner(p: Principal) {
@@ -364,6 +386,7 @@ export class BrokerageDealsService {
           developerId: r.developer_id,
           unitValueMinor: r.unit_value_minor,
           developerClaimObligationId: r.developer_claim_obligation_id,
+          commissionBps: r.developer_commission_bps,
         },
         financeEnabled,
       );
@@ -376,6 +399,7 @@ export class BrokerageDealsService {
   }
   async options(p: Principal) {
     await this.access(p);
+    p = readAs(p);
     return this.db.tenant(p.companyId!, async (c) => ({
       leads: (
         await c.query(
@@ -433,6 +457,7 @@ export class BrokerageDealsService {
   }
   async list(p: Principal, q: DealListQuery) {
     await this.access(p);
+    p = readAs(p);
     return this.db.tenant(p.companyId!, async (c) => {
       const args: any[] = [p.companyId];
       const where = ["d.company_id=$1"];
@@ -521,11 +546,17 @@ export class BrokerageDealsService {
           periodArgs,
         )
       ).rows[0];
-      return { items: rows.map(dto), total: count, summary, periods };
+      return {
+        items: rows.map((r) => out(p, r)),
+        total: count,
+        summary,
+        periods,
+      };
     });
   }
   async detail(p: Principal, id: string) {
     await this.access(p);
+    p = readAs(p);
     return this.db.tenant(p.companyId!, async (c) => {
       const r = await this.row(c, p, id);
       const docs = (
@@ -550,9 +581,25 @@ export class BrokerageDealsService {
       const nameOf = (id: string | null) =>
         people.find((u) => u.id === id)?.name ?? null;
       return {
-        ...dto(r),
+        ...out(p, r),
         createdByName: nameOf(r.created_by),
         approvedByName: nameOf(r.approved_by),
+        // What to pre-fill when approving: the developer's percentage
+        // agreement in Finance, else the rate last used with this developer.
+        suggestedDeveloperCommissionBps: canApprove(p)
+          ? ((
+              await c.query(
+                `SELECT bps FROM (
+                   (SELECT a.rate_bps AS bps,1 AS pick FROM tenant.fin_agreements a JOIN tenant.fin_parties f ON f.company_id=a.company_id AND f.id=a.developer_id
+                     WHERE a.company_id=$1 AND f.kind='developer' AND f.reference_id=$2 AND a.active AND a.mode='percent' AND a.rate_bps>0 LIMIT 1)
+                   UNION ALL
+                   (SELECT d.developer_commission_bps,2 FROM tenant.brokerage_deals d
+                     WHERE d.company_id=$1 AND d.developer_id=$2 AND d.id<>$3 AND d.developer_commission_bps IS NOT NULL ORDER BY d.updated_at DESC LIMIT 1)
+                 ) x ORDER BY pick LIMIT 1`,
+                [p.companyId, r.developer_id, r.id],
+              )
+            ).rows[0]?.bps ?? null)
+          : undefined,
         documents: docs,
         events,
       };
@@ -560,6 +607,7 @@ export class BrokerageDealsService {
   }
   async document(p: Principal, id: string, documentId: string) {
     await this.access(p);
+    p = readAs(p);
     return this.db.tenant(p.companyId!, async (c) => {
       await this.row(c, p, id);
       const d = (
@@ -591,9 +639,14 @@ export class BrokerageDealsService {
       // Admin approval only gates the move into a signed contract; EOI,
       // reservation and cancellation save straight through.
       const approved = b.status === "contracted" ? canApprove(p) : true;
+      // Only approvers set the developer's commission; a contract they
+      // save (and so approve) needs it.
+      const bps = canApprove(p) ? (b.developerCommissionBps ?? null) : null;
+      if (approved && b.status === "contracted" && !bps)
+        throw commissionRequired();
       const id = (
         await c.query(
-          "INSERT INTO tenant.brokerage_deals(company_id,lead_id,agent_id,client_name,client_phone,selling_type,status,approval_status,developer_id,project_id,unit_value_minor,details,created_by,approved_by,approved_at,approved_version) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) RETURNING id",
+          "INSERT INTO tenant.brokerage_deals(company_id,lead_id,agent_id,client_name,client_phone,selling_type,status,approval_status,developer_id,project_id,unit_value_minor,details,created_by,approved_by,approved_at,approved_version,developer_commission_bps) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING id",
           [
             p.companyId,
             b.leadId,
@@ -611,6 +664,7 @@ export class BrokerageDealsService {
             approved ? p.id : null,
             approved ? new Date() : null,
             approved ? 0 : null,
+            bps,
           ],
         )
       ).rows[0].id;
@@ -622,7 +676,7 @@ export class BrokerageDealsService {
         await this.claim(c, p, r, financeEnabled);
         r = await this.row(c, p, id);
       }
-      return dto(r);
+      return out(p, r);
     });
   }
   async update(p: Principal, id: string, b: DealUpdate) {
@@ -657,14 +711,22 @@ export class BrokerageDealsService {
         old.project_id === b.projectId &&
         old.unit_value_minor === b.unitValueMinor &&
         isDeepStrictEqual(old.details, b.details) &&
-        !b.documents?.length
+        !b.documents?.length &&
+        (!canApprove(p) ||
+          (b.developerCommissionBps ?? old.developer_commission_bps) ===
+            old.developer_commission_bps)
       )
-        return dto(old);
+        return out(p, old);
       // Admin approval only gates the move into a signed contract; EOI,
       // reservation and cancellation save straight through.
       const approved = b.status === "contracted" ? canApprove(p) : true;
+      const bps = canApprove(p)
+        ? (b.developerCommissionBps ?? old.developer_commission_bps)
+        : old.developer_commission_bps;
+      if (approved && b.status === "contracted" && !bps)
+        throw commissionRequired();
       await c.query(
-        "UPDATE tenant.brokerage_deals SET lead_id=$3,agent_id=$4,client_name=$5,client_phone=$6,selling_type=$7,status=$8,approval_status=$9,rejection_reason=NULL,developer_id=$10,project_id=$11,unit_value_minor=$12,details=$13,version=version+1,approved_version=$14,approved_by=$15,approved_at=$16,updated_at=now() WHERE company_id=$1 AND id=$2",
+        "UPDATE tenant.brokerage_deals SET lead_id=$3,agent_id=$4,client_name=$5,client_phone=$6,selling_type=$7,status=$8,approval_status=$9,rejection_reason=NULL,developer_id=$10,project_id=$11,unit_value_minor=$12,details=$13,version=version+1,approved_version=$14,approved_by=$15,approved_at=$16,developer_commission_bps=$17,updated_at=now() WHERE company_id=$1 AND id=$2",
         [
           p.companyId,
           id,
@@ -682,6 +744,7 @@ export class BrokerageDealsService {
           approved ? old.version + 1 : null,
           approved ? p.id : null,
           approved ? new Date() : null,
+          bps,
         ],
       );
       if (b.documents?.length) await this.insertDocs(c, p, id, b.documents);
@@ -716,7 +779,7 @@ export class BrokerageDealsService {
         await this.claim(c, p, r, financeEnabled);
         r = await this.row(c, p, id);
       }
-      return dto(r);
+      return out(p, r);
     });
   }
   async decide(p: Principal, id: string, b: DealDecision) {
@@ -731,8 +794,11 @@ export class BrokerageDealsService {
         throw new ConflictException("Deal changed. Refresh before approval");
       if (old.approval_status !== "pending")
         throw new ConflictException("Deal is not pending");
+      const bps = b.developerCommissionBps ?? old.developer_commission_bps;
+      if (b.decision === "approved" && old.status === "contracted" && !bps)
+        throw commissionRequired();
       await c.query(
-        "UPDATE tenant.brokerage_deals SET approval_status=$3,rejection_reason=$4,approved_version=$5,approved_by=$6,approved_at=$7,updated_at=now() WHERE company_id=$1 AND id=$2",
+        "UPDATE tenant.brokerage_deals SET approval_status=$3,rejection_reason=$4,approved_version=$5,approved_by=$6,approved_at=$7,developer_commission_bps=$8,updated_at=now() WHERE company_id=$1 AND id=$2",
         [
           p.companyId,
           id,
@@ -741,6 +807,7 @@ export class BrokerageDealsService {
           b.decision === "approved" ? old.version : null,
           b.decision === "approved" ? p.id : null,
           b.decision === "approved" ? new Date() : null,
+          bps ?? null,
         ],
       );
       let r = await this.row(c, p, id);
@@ -753,7 +820,7 @@ export class BrokerageDealsService {
       await syncLeadWithDeals(c, p, r.lead_id, id);
       await this.claim(c, p, r, financeEnabled);
       r = await this.row(c, p, id);
-      return dto(r);
+      return out(p, r);
     });
   }
   /** The Inventory section (the company's developers list) is for the owner

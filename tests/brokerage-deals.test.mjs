@@ -33,6 +33,7 @@ const deal = (extra = {}) => ({
   developerId: developer.id,
   projectId: project.id,
   unitValueMinor: "8000000",
+  developerCommissionBps: 500,
   details,
   documents: [document],
   ...extra,
@@ -117,7 +118,7 @@ test("sales deal waits for admin approval; approved contracted deal closes the l
   );
   await h.post(
     `brokerage/deals/${created.id}/decision`,
-    { requestId: randomUUID(), version: 0, decision: "approved" },
+    { requestId: randomUUID(), version: 0, decision: "approved", developerCommissionBps: 500 },
     403,
   );
   h.state.principal = owner;
@@ -125,7 +126,7 @@ test("sales deal waits for admin approval; approved contracted deal closes the l
     await h.post(`brokerage/deals/${created.id}/decision`, {
       requestId: randomUUID(),
       version: 0,
-      decision: "approved",
+      decision: "approved", developerCommissionBps: 500,
     })
   ).body;
   assert.equal(approved.approvalStatus, "approved");
@@ -157,7 +158,7 @@ test("sales deal waits for admin approval; approved contracted deal closes the l
   h.state.principal = owner;
   await h.post(
     `brokerage/deals/${created.id}/decision`,
-    { requestId: randomUUID(), version: 0, decision: "approved" },
+    { requestId: randomUUID(), version: 0, decision: "approved", developerCommissionBps: 500 },
     409,
   );
   const rejected = (
@@ -219,7 +220,7 @@ test("Sales Admin assigned as an additional role can approve a deal", async () =
     await h.post(`brokerage/deals/${created.id}/decision`, {
       requestId: randomUUID(),
       version: 0,
-      decision: "approved",
+      decision: "approved", developerCommissionBps: 500,
     })
   ).body;
   assert.equal(approved.approvalStatus, "approved");
@@ -262,7 +263,7 @@ test("contracts list filters by first approval date, agent and lead", async () =
     await h.post(`brokerage/deals/${created.id}/decision`, {
       requestId: randomUUID(),
       version: 0,
-      decision: "approved",
+      decision: "approved", developerCommissionBps: 500,
     })
   ).body;
   assert.equal(approved.contractedAt, approved.approvedAt);
@@ -326,7 +327,7 @@ test("a contract keeps its first date and records later changes", async () => {
     await h.post(`brokerage/deals/${created.id}/decision`, {
       requestId: randomUUID(),
       version: 1,
-      decision: "approved",
+      decision: "approved", developerCommissionBps: 500,
     })
   ).body;
   assert.equal(again.contractedAt, created.contractedAt);
@@ -405,7 +406,7 @@ test("the owner and Sales Admins are notified about every deal step", async () =
   await h.post(`brokerage/deals/${created.id}/decision`, {
     requestId: randomUUID(),
     version: 1,
-    decision: "approved",
+    decision: "approved", developerCommissionBps: 500,
   });
   // The approver does not notify themselves.
   assert.deepEqual(
@@ -647,4 +648,137 @@ test("deal detail names who created and approved it and who did each step", asyn
   assert.ok(
     d.events.every((e) => typeof e.actorName === "string" && e.actorName),
   );
+});
+
+test("approving a contract needs the developer's commission, set only by the owner or a Sales Admin and hidden from agents", async () => {
+  // An agent submits a contract; a percentage they send is ignored.
+  h.state.principal = agent;
+  const pending = (
+    await h.post(
+      "brokerage/deals",
+      deal({ clientPhone: "+201000000301", developerCommissionBps: 9000 }),
+    )
+  ).body;
+  assert.equal(pending.approvalStatus, "pending");
+  assert.equal(pending.developerCommissionBps, undefined);
+
+  h.state.principal = owner;
+  // Without a percentage the contract cannot be approved...
+  const refused = await h.post(
+    `brokerage/deals/${pending.id}/decision`,
+    { requestId: randomUUID(), version: 0, decision: "approved" },
+    400,
+  );
+  assert.match(refused.body.message, /developer commission percentage/);
+  // ...nor with one out of range.
+  for (const bad of [0, 10001, 2.5])
+    await h.post(
+      `brokerage/deals/${pending.id}/decision`,
+      {
+        requestId: randomUUID(),
+        version: 0,
+        decision: "approved",
+        developerCommissionBps: bad,
+      },
+      400,
+    );
+  const approved = (
+    await h.post(`brokerage/deals/${pending.id}/decision`, {
+      requestId: randomUUID(),
+      version: 0,
+      decision: "approved",
+      developerCommissionBps: 250,
+    })
+  ).body;
+  assert.equal(approved.approvalStatus, "approved");
+  assert.equal(approved.developerCommissionBps, 250);
+  assert.equal(
+    (
+      await h.db.query(
+        "SELECT developer_commission_bps FROM tenant.brokerage_deals WHERE id=$1",
+        [pending.id],
+      )
+    ).rows[0].developer_commission_bps,
+    250,
+  );
+
+  // The agent never sees it, in the list or on the deal page.
+  h.state.principal = agent;
+  const mine = (await h.get(`brokerage/deals/${pending.id}`)).body;
+  assert.equal(mine.developerCommissionBps, undefined);
+  assert.equal(mine.suggestedDeveloperCommissionBps, undefined);
+  assert.ok(
+    (await h.get("brokerage/deals?limit=100")).body.items.every(
+      (d) => d.developerCommissionBps === undefined,
+    ),
+  );
+
+  // Rejecting needs no percentage.
+  const another = (
+    await h.post("brokerage/deals", deal({ clientPhone: "+201000000302" }))
+  ).body;
+  h.state.principal = owner;
+  // The deal page suggests the rate last used with this developer.
+  assert.equal(
+    (await h.get(`brokerage/deals/${another.id}`)).body
+      .suggestedDeveloperCommissionBps,
+    250,
+  );
+  await h.post(`brokerage/deals/${another.id}/decision`, {
+    requestId: randomUUID(),
+    version: 0,
+    decision: "rejected",
+    reason: "Wrong unit",
+  });
+
+  // The owner saving a contract (which approves it) must give one too;
+  // EOI and reservations don't need it.
+  const { developerCommissionBps: _, ...noRate } = deal({
+    clientPhone: "+201000000303",
+  });
+  const r = await h.post("brokerage/deals", noRate, 400);
+  assert.match(r.body.message, /developer commission percentage/);
+  const eoi = (
+    await h.post("brokerage/deals", {
+      ...noRate,
+      requestId: randomUUID(),
+      status: "eoi",
+      documents: [{ ...document, kind: "eoi" }],
+    })
+  ).body;
+  assert.equal(eoi.approvalStatus, "approved");
+  assert.equal(eoi.developerCommissionBps, null);
+  // Converting it to a contract asks for the percentage, then keeps it.
+  const { documents: __, ...eoiBody } = noRate;
+  await h.post(
+    `brokerage/deals/${eoi.id}/update`,
+    {
+      ...eoiBody,
+      requestId: randomUUID(),
+      version: eoi.version,
+      documents: [document],
+    },
+    400,
+  );
+  const contracted = (
+    await h.post(`brokerage/deals/${eoi.id}/update`, {
+      ...eoiBody,
+      requestId: randomUUID(),
+      version: eoi.version,
+      documents: [document],
+      developerCommissionBps: 300,
+    })
+  ).body;
+  assert.equal(contracted.status, "contracted");
+  assert.equal(contracted.developerCommissionBps, 300);
+  // Later edits keep the stored percentage without sending it again.
+  const renamed = (
+    await h.post(`brokerage/deals/${eoi.id}/update`, {
+      ...eoiBody,
+      requestId: randomUUID(),
+      version: contracted.version,
+      clientName: "Renamed buyer",
+    })
+  ).body;
+  assert.equal(renamed.developerCommissionBps, 300);
 });

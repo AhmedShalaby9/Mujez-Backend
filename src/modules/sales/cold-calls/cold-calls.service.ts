@@ -18,6 +18,7 @@ import { SalesService } from "../leads/sales.service.js";
 import {
   parseColdFile,
   inspectColdFile,
+  coldMappings,
   type ColdFile,
 } from "./cold-calls-file.js";
 import type {
@@ -995,11 +996,7 @@ export class ColdCallsService {
   }
   async preview(p: Principal, file: ColdFile | undefined, b: ColdPreview) {
     await this.uploadAccess(p);
-    const data = await parseColdFile(file, {
-      nameColumn: b.nameColumn,
-      phoneColumn: b.phoneColumn,
-      projectColumn: b.projectColumn,
-    });
+    const data = await parseColdFile(file, coldMappings(b));
     return this.db.tenant(p.companyId!, async (c) => {
       if (!b.unassigned) await this.owner(c, p, b.ownerId ?? p.id);
       const existing = await this.existing(
@@ -1022,11 +1019,7 @@ export class ColdCallsService {
   }
   async import(p: Principal, file: ColdFile | undefined, b: ColdImport) {
     await this.uploadAccess(p);
-    const data = await parseColdFile(file, {
-      nameColumn: b.nameColumn,
-      phoneColumn: b.phoneColumn,
-      projectColumn: b.projectColumn,
-    });
+    const data = await parseColdFile(file, coldMappings(b));
     return this.sales.write(
       p,
       "leads.manage",
@@ -1052,19 +1045,22 @@ export class ColdCallsService {
           throw new BadRequestException(
             "Company cold-call storage limit reached (100,000 records)",
           );
-        for (const r of valid)
+        // Up to 6,000 rows: insert them 500 at a time.
+        for (let i = 0; i < valid.length; i += 500) {
+          const part = valid.slice(i, i + 500);
           await c.query(
-            "INSERT INTO tenant.cold_calls(company_id,name,phone,owner_user_id,created_by,source,project,distributed_by) VALUES($1,$2,$3,$4,$5,$6,$7,CASE WHEN $4::uuid IS NULL THEN NULL ELSE $5::uuid END)",
+            "INSERT INTO tenant.cold_calls(company_id,name,phone,owner_user_id,created_by,source,project,distributed_by) SELECT $1,x.name,x.phone,$2,$3,$4,x.project,CASE WHEN $2::uuid IS NULL THEN NULL ELSE $3::uuid END FROM unnest($5::text[],$6::text[],$7::text[]) AS x(name,phone,project)",
             [
               p.companyId,
-              r.name,
-              r.phone,
               owner,
               p.id,
               b.source ?? "",
-              r.project,
+              part.map((r) => r.name),
+              part.map((r) => r.phone),
+              part.map((r) => r.project),
             ],
           );
+        }
         const result = {
           imported: valid.length,
           total: data.total,

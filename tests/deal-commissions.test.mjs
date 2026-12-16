@@ -104,6 +104,7 @@ async function contractedDeal(clientPhone) {
       developerId: developer.id,
       projectId: project.id,
       unitValueMinor: "500000000",
+      developerCommissionBps: 500,
       details,
       documents: [document],
     })
@@ -113,7 +114,7 @@ async function contractedDeal(clientPhone) {
     await h.post(`brokerage/deals/${created.id}/decision`, {
       requestId: randomUUID(),
       version: 0,
-      decision: "approved",
+      decision: "approved", developerCommissionBps: 500,
     })
   ).body;
 }
@@ -216,4 +217,53 @@ test("a posted commission entry books a Finance commission_payable obligation on
   assert.equal(obligation.net_minor, "75000");
   assert.equal(obligation.tax_bps, 0);
   assert.equal(obligation.status, "posted");
+});
+
+test("a finance manager reads every deal and commission, with the developer's commission, but changes nothing", async () => {
+  const finance = {
+    ...agent,
+    // Someone else entirely: none of these deals are theirs.
+    id: randomUUID(),
+    role: "finance_manager",
+    roles: ["finance_manager"],
+    permissions: ["finance.read", "finance.write", "finance.post", "finance.approve"],
+    scope: "own",
+    teamUserIds: undefined,
+  };
+  const deal = await contractedDeal("+201000000041");
+  h.state.principal = admin;
+  await h.post("brokerage/commissions", {
+    requestId: randomUUID(),
+    dealId: deal.id,
+    entries: [{ userId: agent.id, amountMinor: "12000" }],
+  });
+
+  h.state.principal = finance;
+  // Every deal in the company, not only "their own".
+  const list = (await h.get("brokerage/deals?limit=100")).body;
+  assert.ok(list.items.some((d) => d.id === deal.id));
+  const page = (await h.get(`brokerage/deals/${deal.id}`)).body;
+  assert.equal(page.developerCommissionBps, 500);
+  assert.equal(page.suggestedDeveloperCommissionBps, undefined);
+  // Every commission entry, not only their own.
+  const entries = (await h.get(`brokerage/commissions?dealId=${deal.id}`)).body;
+  assert.ok(entries.items.some((e) => e.amountMinor === "12000"));
+  assert.equal(entries.canManage, false);
+
+  // Read only.
+  await h.post(
+    `brokerage/deals/${deal.id}/decision`,
+    { requestId: randomUUID(), version: deal.version, decision: "rejected", reason: "No" },
+    403,
+  );
+  await h.post(
+    "brokerage/commissions",
+    { requestId: randomUUID(), dealId: deal.id, entries: [{ userId: agent.id, amountMinor: "1" }] },
+    403,
+  );
+
+  // Without finance.read, nothing.
+  h.state.principal = { ...finance, permissions: [] };
+  await h.get("brokerage/deals", 403);
+  await h.get("brokerage/commissions", 403);
 });
