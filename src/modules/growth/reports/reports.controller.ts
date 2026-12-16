@@ -8,8 +8,10 @@ import {
   ReportExport,
   OverviewQuery,
   DailyReportQuery,
+  PeriodReportQuery,
 } from "./reports.dto.js";
 import { DailyReportService } from "./daily-report.service.js";
+import { PeriodReportService } from "./period-report.service.js";
 @RequireAccess(["company_admin"], "reports.read")
 @Controller("api/v1/reports")
 export class CompanyReportsController {
@@ -46,5 +48,15 @@ export class DailyReportController {
   constructor(private readonly service: DailyReportService) {}
   @Get() daily(@Req() r: AuthRequest, @Query() q: DailyReportQuery) {
     return this.service.daily(r.principal, q);
+  }
+}
+
+/** Sales & pipeline, Cold calls and Team performance tabs, for a date range. */
+@RequireAccess(["company_admin", "company_user"])
+@Controller("api/v1/reports/period")
+export class PeriodReportController {
+  constructor(private readonly service: PeriodReportService) {}
+  @Get() period(@Req() r: AuthRequest, @Query() q: PeriodReportQuery) {
+    return this.service.period(r.principal, q);
   }
 }

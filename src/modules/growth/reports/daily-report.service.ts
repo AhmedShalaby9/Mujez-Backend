@@ -29,7 +29,7 @@ export const LEAD_ACTIONS = [
 /** Cold-call activities that count as an agent working the cold call. */
 const COLD_ACTIONS = ["call", "note", "follow_up", "pipeline_status", "converted"];
 const LEAD_HELD =
-  "l.archived_at IS NULL AND l.stage NOT IN ('won','lost','unqualified') AND coalesce(l.brokerage_status,'') NOT IN ('closed_deal','closed_outside','non_potential')";
+  "l.archived_at IS NULL AND l.stage NOT IN ('won','lost','unqualified') AND coalesce(l.brokerage_status,'') NOT IN ('closed_deal','closed_outside','non_potential','low_budget','wrong_number')";
 
 export const DAILY_FIELDS = [
   "pulls",
@@ -74,7 +74,7 @@ export class DailyReportService {
   ) {}
 
   /** Company-wide for those with company reports; a Team Leader gets their own team. */
-  private async scope(p: Principal) {
+  async scope(p: Principal) {
     try {
       await this.sales.access(p, "reports.read");
       if (p.scope === "company") return { company: true as const };
