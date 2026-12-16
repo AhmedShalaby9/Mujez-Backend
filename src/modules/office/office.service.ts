@@ -811,6 +811,11 @@ export class OfficeService {
       data.ownerPhones = phones;
       data.cityId = city.id;
       data.city = city.name_en;
+      // Older apps don't send the garden: keep what the property already has.
+      if (r && !("garden" in (b.data ?? {})) && r.data?.garden) {
+        data.garden = true;
+        data.gardenArea = r.data.gardenArea ?? null;
+      }
       const next = r?.status ?? "available";
       if (
         ["booked", "rented", "sold"].includes(next) &&
@@ -1508,7 +1513,7 @@ export class OfficeService {
             availableSoon: r.status === "rented",
             reasons: {
               en: [
-                `${d.areaName} · ${d.type} · ${d.bedrooms ?? "—"} bedrooms · ${d.area} m²`,
+                `${d.areaName} · ${d.type} · ${d.bedrooms ?? "—"} bedrooms · ${d.area} m²${d.garden ? ` · garden ${d.gardenArea} m²` : ""}`,
                 delta > 0n
                   ? "Above budget, within the allowed 10%"
                   : "Within budget",
@@ -1517,7 +1522,7 @@ export class OfficeService {
                   : "Available property",
               ],
               ar: [
-                `${d.areaName} · ${d.bedrooms ?? "—"} غرف · ${d.area} م²`,
+                `${d.areaName} · ${d.bedrooms ?? "—"} غرف · ${d.area} م²${d.garden ? ` · حديقة ${d.gardenArea} م²` : ""}`,
                 delta > 0n ? "أعلى من الميزانية ضمن حد ١٠٪" : "ضمن الميزانية",
                 r.status === "rented"
                   ? "ينتهي الإيجار قبل موعد السكن المطلوب"

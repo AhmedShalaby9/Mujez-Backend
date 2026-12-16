@@ -123,6 +123,9 @@ export const propertySchema = z
     bedrooms: z.number().int().min(0).max(50).nullable().default(null),
     bathrooms: z.number().int().min(0).max(50).nullable().default(null),
     area: z.number().positive().max(1000000),
+    /** A garden, and its own area in m² (required when there is one). */
+    garden: z.boolean().default(false),
+    gardenArea: z.number().positive().max(1000000).nullable().default(null),
     floor: z.number().int().min(-10).max(300).nullable().default(null),
     finish: text.default(""),
     saleMinor: money.nullable().default(null),
@@ -168,6 +171,10 @@ export const propertySchema = z
   .refine(
     (v) => !v.immediateDelivery || v.deliveryYear === null,
     "Immediate delivery cannot also have a delivery year",
+  )
+  .refine(
+    (v) => v.garden === (v.gardenArea !== null),
+    "Enter the garden area for a property with a garden (and none without one)",
   );
 export const querySchema = z
   .object({
