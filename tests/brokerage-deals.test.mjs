@@ -231,7 +231,8 @@ test("only admins delete scoped deal files, with version checks and audit", asyn
   const second = (await h.post("brokerage/deals", deal())).body;
   const secondDetail = (await h.get(`brokerage/deals/${second.id}`)).body;
   h.state.principal = { ...agent, role: "sales_manager", roles: ["sales_manager", "sales_admin"], scope: "company" };
-  await h.post(`brokerage/deals/${second.id}/documents/${secondDetail.documents[0].id}/delete`, { version: secondDetail.version });
+  // The dashboard sends a requestId with every write; it is accepted too.
+  await h.post(`brokerage/deals/${second.id}/documents/${secondDetail.documents[0].id}/delete`, { version: secondDetail.version, requestId: randomUUID() });
 });
 
 test("Sales Admin assigned as an additional role can approve a deal", async () => {
