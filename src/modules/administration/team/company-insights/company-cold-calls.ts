@@ -36,7 +36,7 @@ export const actionRate = (r: ColdRow) =>
 const FROM = "($2::date::timestamp AT TIME ZONE 'Africa/Cairo')";
 const TO = "(($3::date+1)::timestamp AT TIME ZONE 'Africa/Cairo')";
 const OPEN =
-  "cc.lead_id IS NULL AND cc.returned_at IS NULL AND coalesce(cc.outcome,'') NOT IN ('not_interested','wrong_number') AND coalesce(cc.pipeline_status,'') NOT IN ('closed_outside','wrong_number','non_potential')";
+  "cc.lead_id IS NULL AND cc.returned_at IS NULL AND coalesce(cc.outcome,'') NOT IN ('not_interested','wrong_number','closed_outside') AND coalesce(cc.pipeline_status,'') NOT IN ('closed_outside','wrong_number','non_potential')";
 const TOUCHED =
   "(cc.last_called_at IS NOT NULL OR cc.outcome IS NOT NULL OR cc.pipeline_status IS NOT NULL OR cc.follow_up_at IS NOT NULL)";
 
@@ -61,7 +61,7 @@ export async function coldCallStats(
   const work = (
     await c.query(
       `SELECT actor_id AS id,count(*) FILTER(WHERE kind='call')::int AS calls,
-        count(*) FILTER(WHERE kind='call' AND outcome IN ('answered','interested','callback','not_interested'))::int AS reached,
+        count(*) FILTER(WHERE kind='call' AND outcome IN ('answered','whatsapp','interested','callback','not_interested','closed_outside'))::int AS reached,
         count(*) FILTER(WHERE kind='call' AND outcome='interested')::int AS interested,
         count(*) FILTER(WHERE kind='converted' OR (kind='pipeline_status' AND coalesce(details->>'from','')=''))::int AS converted
        FROM tenant.cold_call_activities WHERE company_id=$1 AND actor_id IS NOT NULL
