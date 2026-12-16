@@ -409,17 +409,17 @@ export class CompanySnapshotService {
           return { id: t.id, key: t.key, name: t.name, ...r, actionRate: actionRate(r) };
         });
         const coldSummary = sumCold([...cold.byUser.values()]);
-        add("cold.open", "Open cold calls", "مكالمات باردة مفتوحة", cold.open);
+        add("cold.open", "Open cold calls", "كولد كولز مفتوحة", cold.open);
         add(
           "cold.waiting",
           "Cold calls not assigned or returned",
-          "مكالمات باردة غير موزعة أو مرتجعة",
+          "كولد كولز غير موزعة أو مرتجعة",
           cold.waiting,
         );
         add(
           "cold.untouched",
           "Assigned cold calls not worked on yet",
-          "مكالمات باردة موزعة لم يُعمل عليها بعد",
+          "كولد كولز موزعة لم يُعمل عليها بعد",
           coldSummary.untouched,
         );
         add(
@@ -428,18 +428,18 @@ export class CompanySnapshotService {
           "مكالمات متابعة مستحقة",
           coldSummary.callbacksDue,
         );
-        add("period.cold_calls", "Cold calls made", "مكالمات باردة تمت", coldSummary.calls);
+        add("period.cold_calls", "Cold calls made", "كولد كولز تمت", coldSummary.calls);
         add(
           "period.cold_converted",
           "Cold calls turned into leads",
-          "مكالمات باردة تحولت لعملاء",
+          "كولد كولز تحولت لعملاء",
           coldSummary.converted,
         );
         if (cold.pullEnabled)
           add(
             "period.cold_pulled",
             "Cold calls pulled by members",
-            "مكالمات باردة سحبها الأعضاء",
+            "كولد كولز سحبها الأعضاء",
             coldSummary.pulled,
           );
         const contractRevision = (
