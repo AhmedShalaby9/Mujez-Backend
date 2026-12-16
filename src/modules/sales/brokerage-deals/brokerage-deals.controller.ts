@@ -16,6 +16,7 @@ import type { AuthRequest } from "../../../common/auth/access.guard.js";
 import { BrokerageDealsService } from "./brokerage-deals.service.js";
 import {
   DealDecision,
+  DealDocumentDelete,
   DealInput,
   DealListQuery,
   DealUpdate,
@@ -70,6 +71,16 @@ export class BrokerageDealsController {
     @Body() b: DealDecision,
   ) {
     return this.service.decide(r.principal, id, b);
+  }
+  @Post("deals/:id/documents/:documentId/delete")
+  @RequireAccess(["company_admin", "company_user"], "leads.manage")
+  deleteDocument(
+    @Req() r: AuthRequest,
+    @Param("id", ParseUUIDPipe) id: string,
+    @Param("documentId", ParseUUIDPipe) documentId: string,
+    @Body() body: DealDocumentDelete,
+  ) {
+    return this.service.deleteDocument(r.principal, id, documentId, body.version);
   }
   @Get("deals/:id/documents/:documentId")
   async document(

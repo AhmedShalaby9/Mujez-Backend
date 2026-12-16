@@ -22,6 +22,9 @@ export class DealDocumentInput {
   @IsString() @Length(1, 100) mimeType!: string;
   @IsString() data!: string;
 }
+export class DealDocumentDelete {
+  @IsInt() @Min(0) version!: number;
+}
 export class DealInput extends SalesRequest {
   @IsUUID() @ApiProperty() leadId!: string;
   @IsOptional() @IsUUID() @ApiPropertyOptional() agentId?: string;
