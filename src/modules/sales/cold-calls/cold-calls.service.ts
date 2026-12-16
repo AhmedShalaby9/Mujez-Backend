@@ -1162,7 +1162,8 @@ export class ColdCallsService {
       q.stage ||
       q.unitType ||
       q.hasDeal === "true" ||
-      q.archived === "archived"
+      q.archived === "archived" ||
+      q.unitTypes?.length
     )
       return [];
     await this.sales.access(p, "pipeline.read");
@@ -1190,11 +1191,26 @@ export class ColdCallsService {
           "coalesce(cc.last_called_at,cc.updated_at,cc.created_at)<now()-make_interval(days=>?::int)",
           q.idleDays,
         );
-      if (q.followUp)
+      if (q.followUp) {
+        const day = "(cc.follow_up_at AT TIME ZONE 'Africa/Cairo')::date",
+          today = "(now() AT TIME ZONE 'Africa/Cairo')::date";
         where.push(
-          q.followUp === "overdue"
-            ? "cc.follow_up_at<now()"
-            : "(cc.follow_up_at AT TIME ZONE 'Africa/Cairo')::date<=(now() AT TIME ZONE 'Africa/Cairo')::date",
+          {
+            overdue: `${day}<${today}`,
+            today: `${day}=${today}`,
+            due: `${day}<=${today}`,
+            week: `${day}>=${today} AND ${day}<${today}+7`,
+            none: "cc.follow_up_at IS NULL",
+          }[q.followUp as "overdue" | "today" | "due" | "week" | "none"],
+        );
+      }
+      if (q.ownerIds?.length) add("cc.owner_user_id=ANY(?::uuid[])", q.ownerIds);
+      if (q.leadStatuses?.length) add("cc.pipeline_status=ANY(?::text[])", q.leadStatuses);
+      if (q.sources?.length) add("cc.source=ANY(?::text[])", q.sources);
+      if (q.projectIds?.length)
+        add(
+          "EXISTS(SELECT 1 FROM tenant.projects pr WHERE pr.company_id=cc.company_id AND pr.id=ANY(?::uuid[]) AND lower(btrim(cc.project)) IN (lower(pr.name->>'en'),lower(pr.name->>'ar')))",
+          q.projectIds,
         );
       if (q.createdFrom)
         add("(cc.created_at AT TIME ZONE 'Africa/Cairo')::date>=?::date", q.createdFrom);
@@ -1207,7 +1223,7 @@ export class ColdCallsService {
         );
       return (
         await c.query(
-          `SELECT cc.id,cc.name,cc.phone,cc.owner_user_id,u.name AS owner_name,cc.pipeline_status,cc.version,cc.updated_at,(SELECT a.notes FROM tenant.cold_call_activities a WHERE a.company_id=cc.company_id AND a.cold_call_id=cc.id AND coalesce(btrim(a.notes),'')<>'' AND ${this.historyWhere(p)} ORDER BY a.created_at DESC,a.id DESC LIMIT 1) AS last_comment FROM tenant.cold_calls cc LEFT JOIN tenant.users u ON u.company_id=cc.company_id AND u.id=cc.owner_user_id WHERE cc.company_id=$1 AND ${where.join(" AND ")} AND cc.pipeline_status IS NOT NULL AND cc.lead_id IS NULL ORDER BY cc.updated_at DESC LIMIT 300`,
+          `SELECT cc.id,cc.name,cc.phone,cc.owner_user_id,u.name AS owner_name,cc.pipeline_status,cc.version,cc.updated_at,coalesce(cc.last_called_at,cc.updated_at,cc.created_at) AS last_activity_at,(cc.follow_up_at AT TIME ZONE 'Africa/Cairo')::date::text AS follow_up_on,(SELECT a.notes FROM tenant.cold_call_activities a WHERE a.company_id=cc.company_id AND a.cold_call_id=cc.id AND coalesce(btrim(a.notes),'')<>'' AND ${this.historyWhere(p)} ORDER BY a.created_at DESC,a.id DESC LIMIT 1) AS last_comment FROM tenant.cold_calls cc LEFT JOIN tenant.users u ON u.company_id=cc.company_id AND u.id=cc.owner_user_id WHERE cc.company_id=$1 AND ${where.join(" AND ")} AND cc.pipeline_status IS NOT NULL AND cc.lead_id IS NULL ORDER BY cc.updated_at DESC LIMIT 300`,
           args,
         )
       ).rows;

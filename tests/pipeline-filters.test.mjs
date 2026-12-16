@@ -179,3 +179,49 @@ test("filter options list the people, teams, projects, sources and campaigns to 
   await h.get("pipeline?followUp=soon", 400);
   await h.get("pipeline?createdFrom=yesterday", 400);
 });
+
+test("several salespeople, statuses, sources and projects at once", async () => {
+  const two = await board(`ownerIds=${owner.id},${ids.sara}&leadStatuses=hot_case,potential`);
+  // hot lead (mine) + cold calls on "potential" (mine and Sara's), not Mine (new_lead).
+  assert.ok(two.includes(ids.hot) && two.includes(ids.ccSara) && two.includes(ids.ccMine));
+  assert.equal(two.includes(ids.mine), false);
+  const sources = await board("sources=social,Saada");
+  assert.deepEqual(sources.sort(), [ids.saras, ids.ccMine].sort());
+  const units = await board("unitTypes=Villa,Apartment");
+  assert.ok(units.includes(ids.project) && units.includes(ids.mine));
+  await h.get("pipeline?leadStatuses=nope", 400);
+  await h.get("pipeline?ownerIds=not-a-uuid", 400);
+});
+
+test("follow-up today, this week and none; each item says when it was last active and its next follow-up", async () => {
+  // A task due today on the hot lead.
+  await h.db.query(
+    `INSERT INTO tenant.tasks(company_id,public_id,title,lead_id,assignee_id,due_date,priority,status,created_by) VALUES($1,'T-PF2','{"en":"Visit","ar":"زيارة"}',$2,$3,$4,'med','open',$3)`,
+    [owner.companyId, ids.hot, owner.id, today()],
+  );
+  assert.deepEqual(await board("followUp=today"), [ids.hot]);
+  const week = await board("followUp=week");
+  assert.ok(week.includes(ids.hot));
+  assert.equal(week.includes(ids.mine), false); // due yesterday
+  const none = await board("followUp=none");
+  assert.equal(none.includes(ids.mine) || none.includes(ids.hot) || none.includes(ids.ccIdle), false);
+  assert.ok(none.includes(ids.saras) && none.includes(ids.ccMine));
+
+  const items = (await h.get("pipeline?limit=100")).body.items;
+  const mine = items.find((x) => x.id === ids.mine);
+  assert.equal(mine.followUpOn, shift(-1));
+  assert.ok(mine.lastActivityAt);
+  assert.equal(mine.archived, false);
+  const idle = items.find((x) => x.id === ids.ccIdle);
+  assert.equal(idle.followUpOn, shift(-1));
+  assert.ok(Date.now() - Date.parse(idle.lastActivityAt) > 9 * 86400000);
+});
+
+test("leads only or cold calls only", async () => {
+  const cold = await board("kind=cold_call");
+  assert.ok(cold.length && cold.every((x) => x.startsWith("cc:")));
+  const leads = await board("kind=lead");
+  assert.ok(leads.length && leads.every((x) => !x.startsWith("cc:")));
+  const r = (await h.get("pipeline?kind=cold_call&limit=1")).body;
+  assert.equal(r.total, cold.length);
+});
