@@ -12,6 +12,7 @@ import {
   Matches,
   Min,
   Max,
+  ValidateIf,
 } from "class-validator";
 import { Type } from "class-transformer";
 import { SalesRequest } from "../leads/leads.dto.js";
@@ -67,7 +68,8 @@ export class DealDecision extends SalesRequest {
   @IsInt() @Min(0) @ApiProperty() version!: number;
   @IsIn(["approved", "rejected"]) @ApiProperty() decision!:
     "approved" | "rejected";
-  @IsOptional()
+  /** Only for a rejection; ignored (not validated) when approving. */
+  @ValidateIf((o: DealDecision) => o.decision === "rejected")
   @IsString()
   @Length(3, 500)
   @ApiPropertyOptional()
