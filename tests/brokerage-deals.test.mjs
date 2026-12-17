@@ -127,6 +127,7 @@ test("sales deal waits for admin approval; approved contracted deal closes the l
       requestId: randomUUID(),
       version: 0,
       decision: "approved", developerCommissionBps: 500,
+      reason: "",
     })
   ).body;
   assert.equal(approved.approvalStatus, "approved");
