@@ -58,3 +58,21 @@ test("leads: New Lead first, newest first within each group", async () => {
     ["New, newer", "New, old", "Potential, newest", "Hot, middle"],
   );
 });
+
+test("a contact given back as Not interested counts as not called again", async () => {
+  await h.db.query(
+    `INSERT INTO tenant.cold_calls(company_id,name,phone,owner_user_id,created_by,source,outcome,last_called_at,history_from,created_at)
+     VALUES($1,'Fresh again','+201097700099',$2,$2,'ORDER2',NULL,now()-interval '2 days',now()-interval '1 day',now()-interval '9 days'),
+           ($1,'Called, no outcome','+201097700098',$2,$2,'ORDER2',NULL,now()-interval '1 hour',now()-interval '1 day',now()-interval '1 day'),
+           ($1,'Switched off','+201097700097',$2,$2,'ORDER2','switched_off',now(),NULL,now())`,
+    [p.companyId, p.id],
+  );
+  const r = await h.get("cold-calls?source=ORDER2&status=all");
+  // Called before the give-back, so it starts over at the top.
+  assert.equal(r.body.items[0].name, "Fresh again");
+  assert.equal(r.body.shortcuts.notCalled, 1);
+  assert.deepEqual(
+    (await h.get("cold-calls?source=ORDER2&status=all&outcomes=none")).body.items.map((x) => x.name),
+    ["Fresh again"],
+  );
+});
