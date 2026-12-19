@@ -29,7 +29,17 @@ export class DealDocumentDelete {
   @IsOptional() @IsUUID() @ApiPropertyOptional() requestId?: string;
 }
 export class DealInput extends SalesRequest {
-  @IsUUID() @ApiProperty() leadId!: string;
+  /** The client's lead. Not sent when the deal starts from a cold call. */
+  @ValidateIf((o: DealInput) => !o.coldCallId)
+  @IsUUID()
+  @ApiPropertyOptional()
+  leadId!: string;
+  /** A cold call on the Pipeline: saving the deal turns it into a lead first,
+   * silently, and the deal is linked to that lead. Send this or `leadId`. */
+  @IsOptional()
+  @IsUUID()
+  @ApiPropertyOptional()
+  coldCallId?: string;
   @IsOptional() @IsUUID() @ApiPropertyOptional() agentId?: string;
   @IsString() @Length(2, 200) @ApiProperty() clientName!: string;
   @Matches(/^\+[1-9][0-9]{1,19}$/) @ApiProperty() clientPhone!: string;

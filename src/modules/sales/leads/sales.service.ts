@@ -112,6 +112,9 @@ export function leadDto(l: any) {
     createdAt: iso(l.created_at),
     updatedAt: iso(l.updated_at),
     sample: !!l.seed_key,
+    /** Started as a cold call, turned into a lead when a deal was made from it. */
+    wasColdCall: !!l.was_cold_call,
+    fromColdCallId: l.from_cold_call_id ?? null,
     opportunity: l.opportunity_id
       ? {
           id: l.opportunity_id,
