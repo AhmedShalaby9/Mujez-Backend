@@ -323,7 +323,8 @@ export class SalesService {
           LEAD +
             " WHERE " +
             where +
-            " ORDER BY l.created_at DESC,l.id LIMIT $" +
+            // New leads first (brokerage "New Lead", or stage New), newest first.
+            " ORDER BY (l.brokerage_status='new_lead' OR (l.brokerage_status IS NULL AND l.stage='new')) DESC,l.created_at DESC,l.id LIMIT $" +
             (args.length + 1) +
             " OFFSET $" +
             (args.length + 2),
