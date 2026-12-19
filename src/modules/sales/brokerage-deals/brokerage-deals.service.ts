@@ -601,10 +601,6 @@ export class BrokerageDealsService {
         args.push(p.id);
         where.push(`d.agent_id=$${args.length}`);
       }
-      if (q.approval) {
-        args.push(q.approval);
-        where.push(`d.approval_status=$${args.length}`);
-      }
       if (q.agentId) {
         args.push(q.agentId);
         where.push(`d.agent_id=$${args.length}`);
@@ -629,8 +625,16 @@ export class BrokerageDealsService {
       if (q.search) {
         args.push(`%${q.search.replace(/[%_]/g, "\\$&")}%`);
         where.push(
-          `(d.client_name ILIKE $${args.length} OR d.client_phone ILIKE $${args.length} OR pj.name->>'en' ILIKE $${args.length} OR l.name->>'en' ILIKE $${args.length} OR l.name->>'ar' ILIKE $${args.length})`,
+          `(d.client_name ILIKE $${args.length} OR d.client_phone ILIKE $${args.length} OR d.details->>'unitNumber' ILIKE $${args.length} OR pj.name->>'en' ILIKE $${args.length} OR pj.name->>'ar' ILIKE $${args.length} OR l.name->>'en' ILIKE $${args.length} OR l.name->>'ar' ILIKE $${args.length})`,
         );
+      }
+      // Approval is faceted too (see `approvals` below), so keep the
+      // conditions before it.
+      const preApproval = [...where],
+        preApprovalArgs = [...args];
+      if (q.approval) {
+        args.push(q.approval);
+        where.push(`d.approval_status=$${args.length}`);
       }
       // Status and period are faceted: each one's counts ignore its own filter.
       const statuses = q.statuses
@@ -680,11 +684,25 @@ export class BrokerageDealsService {
           periodArgs,
         )
       ).rows[0];
+      // Counts per approval state with every other filter applied.
+      const apArgs = [...preApprovalArgs],
+        byApproval = [...preApproval];
+      if (statuses.length) byApproval.push(statusSql(apArgs));
+      if (period) byApproval.push(period);
+      const approvals = Object.fromEntries(
+        (
+          await c.query(
+            `SELECT d.approval_status AS a,count(*)::int AS n ${from} WHERE ${byApproval.join(" AND ")} GROUP BY d.approval_status`,
+            apArgs,
+          )
+        ).rows.map((x) => [x.a, x.n]),
+      );
       return {
         items: rows.map((r) => out(p, r)),
         total: count,
         summary,
         periods,
+        approvals,
       };
     });
   }
