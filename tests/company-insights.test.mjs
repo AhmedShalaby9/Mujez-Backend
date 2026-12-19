@@ -50,7 +50,6 @@ before(async () => {
         segment: "com",
         source: "referral",
         want: "Office",
-        score: 85,
       }),
     )
   ).body;
@@ -73,7 +72,6 @@ before(async () => {
         segment: "res",
         source: "other",
         want: "Apartment",
-        score: 99,
       }),
     )
   ).body;
@@ -271,14 +269,14 @@ test("report windows use actual Cairo calendar boundaries and preserve zero mont
   assert.equal(com.summary.signedSaleValueMinor, "0");
   assert.equal(com.summary.leads, 1);
 });
-test("overview uses persisted tasks, manual scores, contract dates, exact financial values and true alerts", async () => {
+test("overview uses persisted tasks, contract dates, exact financial values and true alerts", async () => {
   const d = (await h.get("company-overview")).body;
   assert.equal(d.metrics.pipeline.saleValueMinor, "12345");
   assert.equal(d.metrics.paidCommissionMtd, big);
   assert.equal(d.metrics.todayTasks, 2);
   assert.equal(d.metrics.newLeads7d, 3);
-  assert.equal(d.scoredLeads.length, 1);
-  assert.equal(d.scoredLeads[0].id, b.id);
+  // Lead scores were removed.
+  assert.equal("scoredLeads" in d, false);
   assert.equal(d.todayTasks.length, 2);
   assert.equal(d.keyDates[0].id, ct.id);
   assert.equal(d.inventory.sold, 1);

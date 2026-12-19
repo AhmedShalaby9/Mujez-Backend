@@ -52,7 +52,6 @@ export class CompanyOverviewService {
             segment: segment ?? "all",
             metrics: {},
             todayTasks: null,
-            scoredLeads: null,
             keyDates: null,
             attentionLeads: null,
             inventory: null,
@@ -96,12 +95,6 @@ export class CompanyOverviewService {
               dated,
             )
           ).rows[0].n;
-          result.scoredLeads = (
-            await c.query(
-              "SELECT l.id,l.public_id AS reference,l.name,l.want,l.budget_minor::text AS \"budgetMinor\",l.score,u.name AS owner FROM tenant.leads l LEFT JOIN tenant.users u ON u.company_id=l.company_id AND u.id=l.owner_user_id WHERE l.company_id=$1 AND l.archived_at IS NULL AND l.stage NOT IN ('won','lost','unqualified') AND l.score IS NOT NULL AND ($3::uuid[] IS NULL OR l.owner_user_id=ANY($3::uuid[])) AND ($2::text IS NULL OR l.segment=$2) ORDER BY l.score DESC,l.created_at DESC,l.id LIMIT 5",
-              params,
-            )
-          ).rows;
           if (advancedAvailable) {
             const scope =
               "l.company_id=$1 AND l.archived_at IS NULL AND l.stage NOT IN ('won','lost','unqualified') AND " +

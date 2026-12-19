@@ -103,7 +103,6 @@ export function leadDto(l: any) {
     routingAttempts: l.routing_attempts ?? 0,
     owner: l.owner_user_id ? { id: l.owner_user_id, name: l.owner_name } : null,
     stage: l.stage,
-    score: l.score,
     tags: l.tags ?? [],
     lastComment: l.last_comment ?? null,
     project: l.project_id ? { id: l.project_id, name: l.project_name } : null,
@@ -626,7 +625,7 @@ export class SalesService {
     await requireCrmSlot(c, p.companyId!, "leads");
     const l = (
       await c.query(
-        `INSERT INTO tenant.leads(company_id,public_id,name,phone,segment,want,budget_minor,source,owner_user_id,score,campaign_id,routing_rule_id,assigned_at,email,brokerage_status,project_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,CASE WHEN $9::uuid IS NULL THEN NULL ELSE now() END,$13,$14,$15) RETURNING id`,
+        `INSERT INTO tenant.leads(company_id,public_id,name,phone,segment,want,budget_minor,source,owner_user_id,campaign_id,routing_rule_id,assigned_at,email,brokerage_status,project_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,CASE WHEN $9::uuid IS NULL THEN NULL ELSE now() END,$12,$13,$14) RETURNING id`,
         [
           p.companyId,
           ref("L"),
@@ -637,7 +636,6 @@ export class SalesService {
           input.budgetMinor ?? null,
           input.source,
           owner,
-          input.score ?? null,
           campaign,
           routed?.ruleId ?? null,
           input.email?.toLowerCase() ?? null,
@@ -711,7 +709,7 @@ export class SalesService {
             ? await this.duplicate(c, p, phone, input, id)
             : null;
         await c.query(
-          `UPDATE tenant.leads SET name=$3,phone=$4,segment=$5,want=$6,budget_minor=$7,source=$8,owner_user_id=$9,score=$10,campaign_id=$11,project_id=$14,email=CASE WHEN $13::boolean THEN $12 ELSE email END,assigned_at=CASE WHEN owner_user_id IS DISTINCT FROM $9::uuid THEN CASE WHEN $9::uuid IS NULL THEN NULL ELSE now() END ELSE assigned_at END,routing_rule_id=CASE WHEN owner_user_id IS DISTINCT FROM $9::uuid THEN NULL ELSE routing_rule_id END,routing_attempts=CASE WHEN owner_user_id IS DISTINCT FROM $9::uuid THEN 0 ELSE routing_attempts END,version=version+1,updated_at=now() WHERE company_id=$1 AND id=$2`,
+          `UPDATE tenant.leads SET name=$3,phone=$4,segment=$5,want=$6,budget_minor=$7,source=$8,owner_user_id=$9,campaign_id=$10,project_id=$13,email=CASE WHEN $12::boolean THEN $11 ELSE email END,assigned_at=CASE WHEN owner_user_id IS DISTINCT FROM $9::uuid THEN CASE WHEN $9::uuid IS NULL THEN NULL ELSE now() END ELSE assigned_at END,routing_rule_id=CASE WHEN owner_user_id IS DISTINCT FROM $9::uuid THEN NULL ELSE routing_rule_id END,routing_attempts=CASE WHEN owner_user_id IS DISTINCT FROM $9::uuid THEN 0 ELSE routing_attempts END,version=version+1,updated_at=now() WHERE company_id=$1 AND id=$2`,
           [
             p.companyId,
             id,
@@ -722,7 +720,6 @@ export class SalesService {
             input.budgetMinor ?? null,
             input.source,
             owner,
-            input.score ?? null,
             campaign,
             input.email?.toLowerCase() ?? null,
             input.email !== undefined,
