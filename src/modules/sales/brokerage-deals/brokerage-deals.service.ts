@@ -18,7 +18,11 @@ import { recordTenantEvent } from "../../../infrastructure/outbox/domain-events.
 import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
 import { r2Storage } from "../../../infrastructure/storage/r2.storage.js";
-import { SalesService, ownWhere } from "../leads/sales.service.js";
+import {
+  SalesService,
+  normalizePhone,
+  ownWhere,
+} from "../leads/sales.service.js";
 import {
   bookDeveloperClaim,
   reverseDealFinance,
@@ -37,6 +41,16 @@ import type {
   DeveloperArchive,
 } from "./brokerage-deals.dto.js";
 import { UNIT_TYPES, FINISHING_TYPES } from "../leads/leads.dto.js";
+
+/** Pipeline statuses that mean the contact was lost: no deal from these. */
+const LOST_PIPELINE = [
+  "low_budget",
+  "non_potential",
+  "closed_outside",
+  "wrong_number",
+];
+/** Cold calls a deal can start from: on the Pipeline, not a lead yet, not lost. */
+const DEALABLE_COLD = `cc.pipeline_status IS NOT NULL AND cc.lead_id IS NULL AND cc.pipeline_status <> ALL('{${LOST_PIPELINE.join(",")}}'::text[])`;
 
 const isAdmin = (p: Principal) => p.pool === "company_admin" && !p.workspace;
 /** Deal approval: the owner, or a Sales Admin (company_user, no finance/HR,
@@ -250,6 +264,87 @@ export class BrokerageDealsService {
       throw new NotFoundException("Deal not found");
     return r;
   }
+  /** A deal started from a cold call: turns the cold call into a lead,
+   * quietly (no notification, no routing), inside the deal's transaction, so
+   * a deal that fails to save leaves the cold call as it was. The lead keeps
+   * the cold call's owner and Pipeline status, and is marked `was_cold_call`.
+   * When the owner can already see an active lead with this phone, the deal
+   * goes on that lead instead of a second one. Sets `b.leadId`. */
+  private async leadFromColdCall(c: PoolClient, p: Principal, b: DealInput) {
+    if (!b.coldCallId) return;
+    if (b.leadId)
+      throw new BadRequestException("Choose a lead or a cold call, not both");
+    const cc = (
+      await c.query(
+        `SELECT cc.* FROM tenant.cold_calls cc WHERE cc.company_id=$1 AND cc.id=$2 FOR UPDATE`,
+        [p.companyId, b.coldCallId],
+      )
+    ).rows[0];
+    if (!cc)
+      throw new BadRequestException("Choose a cold call on the Pipeline");
+    if (!cc.owner_user_id || !canSee(p, cc.owner_user_id))
+      throw new ForbiddenException(
+        p.scope === "own"
+          ? "Choose your own cold call"
+          : "Choose a cold call in your team",
+      );
+    if (
+      !cc.pipeline_status ||
+      cc.lead_id ||
+      LOST_PIPELINE.includes(cc.pipeline_status)
+    )
+      throw new BadRequestException("Choose a cold call on the Pipeline");
+    const phone = normalizePhone(cc.phone);
+    const existing = (
+      await c.query(
+        "SELECT id,owner_user_id FROM tenant.leads WHERE company_id=$1 AND phone=$2 AND archived_at IS NULL ORDER BY created_at,id LIMIT 1",
+        [p.companyId, phone],
+      )
+    ).rows[0];
+    let leadId: string;
+    if (existing && canSee(p, existing.owner_user_id)) leadId = existing.id;
+    else {
+      const lead = await this.sales.createWithin(c, p, {
+        requestId: randomUUID(),
+        name: cc.name,
+        phone: cc.phone,
+        source: "phone",
+        want: "",
+        ownerId: cc.owner_user_id,
+        projectId: null,
+      } as any);
+      leadId = lead.id;
+      await c.query(
+        "UPDATE tenant.leads SET was_cold_call=true,from_cold_call_id=$3,converted_from_cold_call_at=now(),brokerage_status=$4 WHERE company_id=$1 AND id=$2",
+        [p.companyId, leadId, cc.id, cc.pipeline_status],
+      );
+      // Silent: nobody is told about the new lead.
+      await c.query(
+        "DELETE FROM tenant.notifications WHERE company_id=$1 AND event_id IN (SELECT id FROM tenant.outbox_events WHERE company_id=$1 AND aggregate_type='lead' AND aggregate_id=$2)",
+        [p.companyId, leadId],
+      );
+    }
+    await c.query(
+      "UPDATE tenant.cold_calls SET lead_id=$3,pipeline_status=NULL,converted_at=now(),follow_up_at=NULL,updated_at=now(),version=version+1 WHERE company_id=$1 AND id=$2",
+      [p.companyId, cc.id, leadId],
+    );
+    await c.query(
+      "INSERT INTO tenant.cold_call_activities(company_id,cold_call_id,actor_id,kind,notes,details) VALUES($1,$2,$3,'converted','',$4)",
+      [
+        p.companyId,
+        cc.id,
+        p.id,
+        {
+          leadId,
+          reason: "deal",
+          pipelineStatus: cc.pipeline_status,
+          existingLead: leadId === existing?.id,
+        },
+      ],
+    );
+    b.leadId = leadId;
+    delete b.coldCallId;
+  }
   private async validateLinks(c: PoolClient, p: Principal, b: DealInput) {
     const lead = (
       await c.query(
@@ -401,12 +496,15 @@ export class BrokerageDealsService {
     await this.access(p);
     p = readAs(p);
     return this.db.tenant(p.companyId!, async (c) => ({
-      leads: (
-        await c.query(
-          `SELECT id,name,phone,owner_user_id AS "ownerId" FROM tenant.leads WHERE company_id=$1 AND archived_at IS NULL AND ($2::uuid[] IS NULL OR owner_user_id=ANY($2::uuid[])) ORDER BY created_at DESC LIMIT 50`,
-          [p.companyId, visibleUsers(p)],
-        )
-      ).rows.map((x) => ({ ...x, name: name(x.name) })),
+      leads: [
+        ...(await this.pipelineColdCalls(c, p)),
+        ...(
+          await c.query(
+            `SELECT id,name,phone,owner_user_id AS "ownerId" FROM tenant.leads WHERE company_id=$1 AND archived_at IS NULL AND ($2::uuid[] IS NULL OR owner_user_id=ANY($2::uuid[])) ORDER BY created_at DESC LIMIT 50`,
+            [p.companyId, visibleUsers(p)],
+          )
+        ).rows.map((x) => ({ ...x, name: name(x.name), kind: "lead" })),
+      ],
       agents: (
         await c.query(
           `SELECT u.id,u.name FROM tenant.users u JOIN tenant.roles r ON r.company_id=u.company_id AND r.id=u.role_id WHERE u.company_id=$1 AND u.status='active' AND u.deleted_at IS NULL AND 'leads.read'=ANY(r.permissions) AND ($2::uuid[] IS NULL OR u.id=ANY($2::uuid[])) ORDER BY u.name`,
@@ -447,13 +545,44 @@ export class BrokerageDealsService {
           `(l.name->>'en' ILIKE $${args.length} OR l.name->>'ar' ILIKE $${args.length} OR l.phone ILIKE $${args.length} OR l.public_id ILIKE $${args.length})`,
         );
       }
-      return (
-        await c.query(
-          `SELECT l.id,l.name,l.phone,l.owner_user_id AS "ownerId" FROM tenant.leads l WHERE ${where.join(" AND ")} ORDER BY l.created_at DESC,l.id LIMIT 50`,
-          args,
-        )
-      ).rows.map((x) => ({ ...x, name: name(x.name) }));
+      return [
+        ...(await this.pipelineColdCalls(c, p, search)),
+        ...(
+          await c.query(
+            `SELECT l.id,l.name,l.phone,l.owner_user_id AS "ownerId" FROM tenant.leads l WHERE ${where.join(" AND ")} ORDER BY l.created_at DESC,l.id LIMIT 50`,
+            args,
+          )
+        ).rows.map((x) => ({ ...x, name: name(x.name), kind: "lead" })),
+      ];
     });
+  }
+  /** The deal client picker's cold calls: on the Pipeline, not lost, owned by
+   * someone the user can see. Picking one sends `coldCallId`. */
+  private async pipelineColdCalls(
+    c: PoolClient,
+    p: Principal,
+    search?: string,
+  ) {
+    const args: any[] = [p.companyId];
+    const where = [
+      "cc.company_id=$1",
+      DEALABLE_COLD,
+      "cc.owner_user_id IS NOT NULL",
+    ];
+    const own = ownWhere(p, args, "cc.owner_user_id");
+    if (own) where.push(own);
+    if (search?.trim()) {
+      args.push(`%${search.trim().replace(/[%_]/g, "\\$&")}%`);
+      where.push(
+        `(cc.name ILIKE $${args.length} OR cc.phone ILIKE $${args.length})`,
+      );
+    }
+    return (
+      await c.query(
+        `SELECT cc.id,cc.name,cc.phone,cc.owner_user_id AS "ownerId",cc.pipeline_status AS "pipelineStatus" FROM tenant.cold_calls cc WHERE ${where.join(" AND ")} ORDER BY cc.updated_at DESC,cc.id LIMIT 50`,
+        args,
+      )
+    ).rows.map((x) => ({ ...x, kind: "cold_call" }));
   }
   async list(p: Principal, q: DealListQuery) {
     await this.access(p);
@@ -662,6 +791,7 @@ export class BrokerageDealsService {
       throw contractRequired();
     const financeEnabled = await companyFinanceEnabled(this.db, p.companyId!);
     return this.db.tenant(p.companyId!, async (c) => {
+      await this.leadFromColdCall(c, p, b);
       const agentId = await this.validateLinks(c, p, b);
       // Admin approval only gates the move into a signed contract; EOI,
       // reservation and cancellation save straight through.
@@ -714,6 +844,7 @@ export class BrokerageDealsService {
       const old = await this.row(c, p, id, true);
       if (old.version !== b.version)
         throw new ConflictException("Deal changed. Refresh before saving");
+      await this.leadFromColdCall(c, p, b);
       const agentId = await this.validateLinks(c, p, b);
       if (
         b.status === "contracted" &&
