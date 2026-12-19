@@ -12,7 +12,13 @@ import { RequireAccess } from "../../../common/auth/access.js";
 import type { AuthRequest } from "../../../common/auth/access.guard.js";
 import { SalesQuery, ActivityQuery } from "../leads/leads.dto.js";
 import { TasksService } from "./tasks.service.js";
-import { TaskQuery, TaskInput, TaskUpdate, TaskStatus } from "./tasks.dto.js";
+import {
+  TaskQuery,
+  TaskInput,
+  TaskUpdate,
+  TaskStatus,
+  TaskLinkQuery,
+} from "./tasks.dto.js";
 @RequireAccess(["company_admin", "company_user"], "tasks.read")
 @Controller("api/v1/tasks")
 export class TasksController {
@@ -25,6 +31,10 @@ export class TasksController {
   }
   @Get("lead-options") leads(@Req() r: AuthRequest, @Query() q: SalesQuery) {
     return this.service.leadOptions(r.principal, q);
+  }
+  /** An assignee's leads and cold calls, for the task's "Related to" picker. */
+  @Get("link-options") links(@Req() r: AuthRequest, @Query() q: TaskLinkQuery) {
+    return this.service.linkOptions(r.principal, q);
   }
   @Get(":id") detail(
     @Req() r: AuthRequest,
