@@ -539,6 +539,51 @@ test("deals filter by several statuses, creation period and my deals, with facet
   await h.get("brokerage/deals?period=week", 400);
 });
 
+test("deal list counts per approval state, and search finds a unit number", async () => {
+  h.state.principal = owner;
+  const ids = [];
+  for (const [key, approval] of [
+    ["p", "pending"],
+    ["q", "pending"],
+    ["r", "rejected"],
+    ["s", "approved"],
+  ]) {
+    const r = (
+      await h.post(
+        "brokerage/deals",
+        deal({
+          clientName: "Approval " + key,
+          status: "reservation",
+          details: { ...details, unitNumber: "AP-" + key.toUpperCase() + "-77" },
+        }),
+      )
+    ).body;
+    await h.db.query(
+      "UPDATE tenant.brokerage_deals SET approval_status=$2 WHERE id=$1",
+      [r.id, approval],
+    );
+    ids.push(r.id);
+  }
+  const get = async (query) =>
+    (await h.get("brokerage/deals?limit=100&search=Approval" + query)).body;
+  let r = await get("");
+  assert.deepEqual(r.approvals, { pending: 2, rejected: 1, approved: 1 });
+  // The approval filter narrows the list and the status counts, not its own counts.
+  r = await get("&approval=pending");
+  assert.equal(r.total, 2);
+  assert.deepEqual(r.summary, { reservation: 2 });
+  assert.deepEqual(r.approvals, { pending: 2, rejected: 1, approved: 1 });
+  // Other filters do narrow the approval counts.
+  r = await get("&statuses=contracted");
+  assert.deepEqual(r.approvals, {});
+  // The unit number is searchable.
+  const unit = (await h.get("brokerage/deals?limit=100&search=AP-R-77")).body;
+  assert.deepEqual(
+    unit.items.map((d) => d.id),
+    [ids[2]],
+  );
+});
+
 test("only the owner and Sales Admins see the Inventory developers list", async () => {
   h.state.principal = agent;
   await h.get("brokerage/developers", 403);
