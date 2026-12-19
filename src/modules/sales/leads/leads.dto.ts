@@ -329,12 +329,6 @@ export class LeadInput extends SalesRequest {
   @ApiPropertyOptional({ type: String, nullable: true, format: "uuid" })
   ownerId?: string | null;
   @IsOptional()
-  @IsInt()
-  @Min(0)
-  @Max(100)
-  @ApiPropertyOptional({ type: Number, nullable: true })
-  score?: number | null;
-  @IsOptional()
   @IsIn(["create", "link"])
   @ApiPropertyOptional({ type: String })
   duplicateMode?: string;

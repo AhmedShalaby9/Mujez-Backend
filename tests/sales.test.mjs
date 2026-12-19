@@ -208,13 +208,13 @@ test("CRM requires tenant scope, separate read/write permissions and a live subs
   assert.equal(normalizePhone("00 20 (10) 1234-5678"), "+201012345678");
   assert.throws(() => normalizePhone("call me 01012345678"));
 });
-test("creation persists exact money, actual ownership, nullable manual score and idempotent audit/outbox", async () => {
+test("creation persists exact money, actual ownership, no score and idempotent audit/outbox", async () => {
   const body = draft();
   lead = (await post("leads", body)).body;
   assert.equal(lead.phone, "+201012345678");
   assert.equal(lead.stage, "new");
   assert.equal(lead.budgetMinor, "900719925474099399");
-  assert.equal(lead.score, null);
+  assert.equal("score" in lead, false);
   assert.equal(lead.owner.id, U);
   assert.equal(lead.sample, false);
   const retry = (await post("leads", body)).body;
@@ -278,7 +278,7 @@ test("duplicates are normalized, company-scoped and require explicit reason; lin
     404,
   );
 });
-test("edits validate owners and scores, preserve bilingual fields and reject stale versions", async () => {
+test("edits validate owners, refuse a score, preserve bilingual fields and reject stale versions", async () => {
   await post(
     "leads/" + lead.id + "/update",
     draft({ version: lead.version, score: 101 }),
@@ -287,12 +287,11 @@ test("edits validate owners and scores, preserve bilingual fields and reject sta
   lead = (
     await post(
       "leads/" + lead.id + "/update",
-      draft({ version: lead.version, name: "Updated Buyer %_ A", score: 62 }),
+      draft({ version: lead.version, name: "Updated Buyer %_ A" }),
     )
   ).body;
   assert.equal(lead.version, 1);
   assert.equal(lead.name.ar, "مشتري أ");
-  assert.equal(lead.score, 62);
   await post(
     "leads/" + lead.id + "/update",
     draft({ version: 0, name: "Stale" }),

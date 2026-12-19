@@ -126,7 +126,7 @@ export async function runMetaLeadSweep(
             : null;
           const l = (
             await c.query(
-              `INSERT INTO tenant.leads(company_id,public_id,name,phone,segment,want,budget_minor,source,owner_user_id,score,campaign_id,routing_rule_id,assigned_at,email,brokerage_status,project_id) VALUES($1,$2,$3,$4,NULL,$5,NULL,'social',$6,NULL,NULL,$7,CASE WHEN $6::uuid IS NULL THEN NULL ELSE now() END,$8,$9,$10) RETURNING id`,
+              `INSERT INTO tenant.leads(company_id,public_id,name,phone,segment,want,budget_minor,source,owner_user_id,campaign_id,routing_rule_id,assigned_at,email,brokerage_status,project_id) VALUES($1,$2,$3,$4,NULL,$5,NULL,'social',$6,NULL,$7,CASE WHEN $6::uuid IS NULL THEN NULL ELSE now() END,$8,$9,$10) RETURNING id`,
               [
                 conn.company_id,
                 ref("L"),
