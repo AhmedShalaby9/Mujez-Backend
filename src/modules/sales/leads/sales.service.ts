@@ -247,10 +247,45 @@ function filters(p: Principal, q: SalesQuery, board = false) {
     args.push("%" + q.q.replace(/[\\%_]/g, "\\$&") + "%");
     const n = "$" + args.length;
     where.push(
-      `(l.name->>'en' ILIKE ${n} OR l.name->>'ar' ILIKE ${n} OR l.want->>'en' ILIKE ${n} OR l.want->>'ar' ILIKE ${n} OR l.phone ILIKE ${n} OR l.public_id ILIKE ${n}${board ? ` OR o.title->>'en' ILIKE ${n} OR o.title->>'ar' ILIKE ${n} OR o.public_id ILIKE ${n}` : ""})`,
+      `(l.name->>'en' ILIKE ${n} OR l.name->>'ar' ILIKE ${n} OR l.want->>'en' ILIKE ${n} OR l.want->>'ar' ILIKE ${n} OR l.phone ILIKE ${n} OR l.public_id ILIKE ${n} OR EXISTS(SELECT 1 FROM tenant.projects pj WHERE pj.company_id=l.company_id AND pj.id=l.project_id AND (pj.name->>'en' ILIKE ${n} OR pj.name->>'ar' ILIKE ${n}))${board ? ` OR o.title->>'en' ILIKE ${n} OR o.title->>'ar' ILIKE ${n} OR o.public_id ILIKE ${n}` : ""})`,
     );
   }
   return { args, where: where.join(" AND ") };
+}
+/** The app's quick chips (each counted with the other filters kept and its
+ * own filter swapped in) and the leads per status (status filter dropped). */
+async function leadCounts(c: PoolClient, p: Principal, q: SalesQuery) {
+  const n = async (patch: Partial<SalesQuery>) => {
+    const f = filters(p, { ...q, ...patch } as SalesQuery);
+    return (
+      await c.query(
+        "SELECT count(*)::int AS n FROM tenant.leads l WHERE " + f.where,
+        f.args,
+      )
+    ).rows[0].n as number;
+  };
+  const noStatus = { leadStatus: undefined, leadStatuses: undefined };
+  const byStatus = filters(p, { ...q, ...noStatus } as SalesQuery);
+  return {
+    shortcuts: {
+      newLeads: await n({ ...noStatus, leadStatuses: ["new_lead"] }),
+      overdue: await n({ followUp: "overdue" }),
+      today: await n({ followUp: "today" }),
+      idle: await n({ idleDays: 7 }),
+      mine:
+        p.scope === "own"
+          ? null
+          : await n({ ownerId: undefined, teamId: undefined, ownerIds: [p.id] }),
+    },
+    statusCounts: (
+      await c.query(
+        "SELECT l.brokerage_status AS status,count(*)::int AS n FROM tenant.leads l WHERE " +
+          byStatus.where +
+          " AND l.brokerage_status IS NOT NULL GROUP BY 1 ORDER BY 2 DESC,1",
+        byStatus.args,
+      )
+    ).rows,
+  };
 }
 @Injectable()
 export class SalesService {
@@ -311,6 +346,24 @@ export class SalesService {
       // Teams for the list filter (none for people who only see their own).
       teams: p.scope === "own" ? [] : await filterTeams(c, p),
       wantTypes: UNIT_TYPES,
+      // Projects and sources of the active leads this user can see, with counts.
+      projects: (
+        await c.query(
+          `SELECT pj.id,pj.name,count(l.id)::int AS n FROM tenant.projects pj
+           LEFT JOIN tenant.leads l ON l.company_id=pj.company_id AND l.project_id=pj.id AND l.archived_at IS NULL AND ($2::uuid[] IS NULL OR l.owner_user_id=ANY($2::uuid[]))
+           WHERE pj.company_id=$1 AND pj.archived_at IS NULL
+           GROUP BY pj.id,pj.name ORDER BY 3 DESC,pj.name->>'en',pj.id LIMIT 500`,
+          [p.companyId, visibleUsers(p)],
+        )
+      ).rows,
+      sources: (
+        await c.query(
+          `SELECT l.source,count(*)::int AS n FROM tenant.leads l
+           WHERE l.company_id=$1 AND l.archived_at IS NULL AND coalesce(btrim(l.source),'')<>'' AND ($2::uuid[] IS NULL OR l.owner_user_id=ANY($2::uuid[]))
+           GROUP BY 1 ORDER BY 2 DESC,1 LIMIT 500`,
+          [p.companyId, visibleUsers(p)],
+        )
+      ).rows,
     }));
   }
   async list(p: Principal, q: SalesQuery) {
@@ -336,6 +389,7 @@ export class SalesService {
             args,
           )
         ).rows[0].n;
+        const counts = q.counts === "true" ? await leadCounts(c, p, q) : {};
         const advanced = rows.rows.some((l) => l.routing_rule_id)
           ? await tenantFeature(c, p.companyId!, "routing_adv")
           : false;
@@ -346,6 +400,7 @@ export class SalesService {
           total,
           page: q.page,
           limit: q.limit,
+          ...counts,
         };
       },
       true,
