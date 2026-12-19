@@ -51,6 +51,33 @@ export class ColdQuery {
   @IsOptional() @IsUUID() @ApiPropertyOptional() ownerId?: string;
   /** Contacts owned by a sales team's members or its leader. */
   @IsOptional() @IsUUID() @ApiPropertyOptional() teamId?: string;
+  /** Several owners at once (comma-separated). */
+  @IsOptional()
+  @Transform(commaList)
+  @IsArray()
+  @ArrayMaxSize(50)
+  @IsUUID("all", { each: true })
+  @ApiPropertyOptional({ type: String, description: "Comma-separated user ids" })
+  ownerIds?: string[];
+  /** Several sales teams at once (comma-separated). */
+  @IsOptional()
+  @Transform(commaList)
+  @IsArray()
+  @ArrayMaxSize(20)
+  @IsUUID("all", { each: true })
+  @ApiPropertyOptional({ type: String, description: "Comma-separated team ids" })
+  teamIds?: string[];
+  /** Several sources at once: repeat the parameter (names may hold commas). */
+  @IsOptional()
+  @Transform(({ value }) =>
+    (Array.isArray(value) ? value : [value]).map((v) => String(v ?? "").trim()).filter(Boolean),
+  )
+  @IsArray()
+  @ArrayMaxSize(50)
+  @IsString({ each: true })
+  @MaxLength(120, { each: true })
+  @ApiPropertyOptional({ type: [String], description: "Repeat for several sources" })
+  sources?: string[];
   @IsOptional()
   @IsIn([...CALL_OUTCOMES, "none"])
   @ApiPropertyOptional({ description: '"none" = never called yet' })
@@ -79,8 +106,8 @@ export class ColdQuery {
   @ApiPropertyOptional()
   source?: string;
   @IsOptional()
-  @IsIn(["pending", "open", "closed", "converted", "pipeline", "all"])
-  @ApiPropertyOptional()
+  @IsIn(["pending", "open", "active", "closed", "converted", "pipeline", "all"])
+  @ApiPropertyOptional({ description: '"active" = open and not on the pipeline' })
   status?: string;
   @Type(() => Number)
   @IsInt()

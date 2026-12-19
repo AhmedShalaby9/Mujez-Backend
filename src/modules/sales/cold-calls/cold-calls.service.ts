@@ -48,6 +48,20 @@ import {
 const NOT_CALLED = "cc.last_called_at IS NULL AND cc.outcome IS NULL";
 const DISTRIBUTABLE =
   "(cc.owner_user_id IS NULL OR cc.returned_at IS NOT NULL) AND cc.lead_id IS NULL AND coalesce(cc.outcome,'') NOT IN ('not_interested','closed_outside','wrong_number')";
+/** A callback filter: due (now or earlier), today, upcoming or scheduled. */
+const callbackWhere = (kind: string) =>
+  [
+    "cc.lead_id IS NULL AND cc.follow_up_at IS NOT NULL",
+    {
+      due: "cc.follow_up_at<=now()",
+      today:
+        "(cc.follow_up_at AT TIME ZONE 'Africa/Cairo')::date=(now() AT TIME ZONE 'Africa/Cairo')::date",
+      upcoming:
+        "(cc.follow_up_at AT TIME ZONE 'Africa/Cairo')::date>(now() AT TIME ZONE 'Africa/Cairo')::date",
+    }[kind],
+  ]
+    .filter(Boolean)
+    .join(" AND ");
 /** The shortest comment that counts when one is required. */
 export const POTENTIAL_COMMENT_MIN = 5;
 const brokerageWorkspace = (p: Principal) =>
@@ -376,6 +390,13 @@ export class ColdCallsService {
             scope.args,
           )
         ).rows.map((r) => r.source as string),
+        // The same sources with how many contacts each holds, largest first.
+        sourceCounts: (
+          await c.query(
+            `SELECT cc.source,count(*)::int AS n FROM tenant.cold_calls cc WHERE cc.company_id=$1 AND ${scope.sql} AND cc.source<>'' GROUP BY cc.source ORDER BY n DESC,cc.source LIMIT 500`,
+            scope.args,
+          )
+        ).rows,
         owners: p.permissions.includes("leads.manage")
           ? await this.allowedOwners(c, p)
           : [],
@@ -893,6 +914,18 @@ export class ColdCallsService {
       }
       if (q.teamId)
         base.push(teamOwnerWhere(args, q.teamId, "cc.owner_user_id"));
+      if (q.ownerIds?.length) {
+        args.push(q.ownerIds);
+        base.push("cc.owner_user_id=ANY($" + args.length + "::uuid[])");
+      }
+      if (q.teamIds?.length)
+        base.push(
+          "(" +
+            q.teamIds
+              .map((t) => teamOwnerWhere(args, t, "cc.owner_user_id"))
+              .join(" OR ") +
+            ")",
+        );
       if (q.assignment === "assigned")
         base.push("cc.owner_user_id IS NOT NULL AND cc.returned_at IS NULL");
       if (q.assignment === "unassigned") base.push("cc.owner_user_id IS NULL");
@@ -905,9 +938,12 @@ export class ColdCallsService {
         )
       ).rows[0];
       const where = [...base];
-      if (q.source) {
-        args.push(q.source);
-        where.push("cc.source=$" + args.length);
+      const sources = [
+        ...new Set([...(q.sources ?? []), ...(q.source ? [q.source] : [])]),
+      ];
+      if (sources.length) {
+        args.push(sources);
+        where.push("cc.source=ANY($" + args.length + "::text[])");
       }
       if (q.q) {
         args.push("%" + q.q + "%");
@@ -931,11 +967,14 @@ export class ColdCallsService {
                 ? "cc.lead_id IS NULL AND cc.outcome IN ('not_interested','closed_outside','wrong_number')"
                 : q.status === "open"
                   ? "cc.lead_id IS NULL AND coalesce(cc.outcome,'') NOT IN ('not_interested','closed_outside','wrong_number')"
-                  : "cc.lead_id IS NULL",
+                  : q.status === "active"
+                    ? "cc.lead_id IS NULL AND cc.pipeline_status IS NULL AND coalesce(cc.outcome,'') NOT IN ('not_interested','closed_outside','wrong_number')"
+                    : "cc.lead_id IS NULL",
         );
       const outcomes = [
         ...new Set([...(q.outcomes ?? []), ...(q.outcome ? [q.outcome] : [])]),
       ];
+      let outcomeSql = "";
       if (outcomes.length) {
         const real = outcomes.filter((o) => o !== "none");
         const any: string[] = [];
@@ -944,7 +983,7 @@ export class ColdCallsService {
           args.push(real);
           any.push("cc.outcome=ANY($" + args.length + "::text[])");
         }
-        where.push("(" + any.join(" OR ") + ")");
+        outcomeSql = "(" + any.join(" OR ") + ")";
       }
       for (const [from, to, column] of [
         [q.addedFrom, q.addedTo, "cc.created_at"],
@@ -966,18 +1005,19 @@ export class ColdCallsService {
             );
           }
       }
-      if (q.callback && q.callback !== "all") {
-        where.push("cc.lead_id IS NULL AND cc.follow_up_at IS NOT NULL");
-        if (q.callback === "due") where.push("cc.follow_up_at<=now()");
-        if (q.callback === "today")
-          where.push(
-            "(cc.follow_up_at AT TIME ZONE 'Africa/Cairo')::date=(now() AT TIME ZONE 'Africa/Cairo')::date",
-          );
-        if (q.callback === "upcoming")
-          where.push(
-            "(cc.follow_up_at AT TIME ZONE 'Africa/Cairo')::date>(now() AT TIME ZONE 'Africa/Cairo')::date",
-          );
-      }
+      const callbackSql =
+        q.callback && q.callback !== "all" ? callbackWhere(q.callback) : "";
+      const and = (...parts: string[]) => parts.filter(Boolean).join(" AND ");
+      // Quick-filter counts: the other filters and the search stay on, and
+      // each shortcut replaces its own filter (outcome or callback).
+      const shortcuts = (
+        await c.query(
+          `SELECT count(*) FILTER(WHERE ${and(callbackSql, NOT_CALLED)})::int AS "notCalled",count(*) FILTER(WHERE ${and(outcomeSql, callbackWhere("due"))})::int AS due,count(*) FILTER(WHERE ${and(outcomeSql, callbackWhere("today"))})::int AS today,count(*) FILTER(WHERE ${and(callbackSql, "cc.outcome='interested'")})::int AS interested FROM tenant.cold_calls cc WHERE ${where.join(" AND ")}`,
+          args,
+        )
+      ).rows[0];
+      if (outcomeSql) where.push(outcomeSql);
+      if (callbackSql) where.push(callbackSql);
       const sql = where.join(" AND "),
         total = (
           await c.query(
@@ -1010,6 +1050,7 @@ export class ColdCallsService {
         page: q.page,
         limit: q.limit,
         summary,
+        shortcuts,
         timeZone: "Africa/Cairo",
       };
     });
