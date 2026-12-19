@@ -335,7 +335,6 @@ for (let i = 0; i < names.length; i++) {
       i % 6
     ],
     ownerId: owner.id,
-    score: 50 + ((i * 7) % 48),
   });
   const detail = state.results["deal-details-" + i]
     ? { version: 0, opportunity: null }
@@ -410,7 +409,6 @@ for (let i = 0; i < 4; i++) {
     budgetMinor: minor(20000000 + i * 2500000),
     source: "referral",
     ownerId: owner.id,
-    score: 92 + i,
   });
   if (!state.results["lead-personal-deal-" + i]) {
     const current = await request("leads/" + lead.id);
