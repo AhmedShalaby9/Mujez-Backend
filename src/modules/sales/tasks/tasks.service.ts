@@ -33,8 +33,9 @@ import {
   type TaskInput,
   type TaskUpdate,
   type TaskStatus,
+  type TaskLinkQuery,
 } from "./tasks.dto.js";
-const SELECT = `SELECT t.*,t.due_date::text AS due_date,l.public_id AS lead_ref,l.name AS lead_name,l.segment AS lead_segment,l.archived_at AS lead_archived_at,oc.id AS office_client_ref_id,oc.code AS office_client_ref,oc.name AS office_client_name,oc.owner_id AS office_client_owner,oc.needs AS office_client_needs,u.name AS assignee_name,creator.name AS creator_name,finisher.name AS finisher_name FROM tenant.tasks t LEFT JOIN tenant.leads l ON l.company_id=t.company_id AND l.id=t.lead_id LEFT JOIN tenant.office_clients oc ON oc.company_id=t.company_id AND oc.id=t.office_client_id LEFT JOIN tenant.users u ON u.company_id=t.company_id AND u.id=t.assignee_id LEFT JOIN tenant.users creator ON creator.company_id=t.company_id AND creator.id=t.created_by LEFT JOIN tenant.users finisher ON finisher.company_id=t.company_id AND finisher.id=t.completed_by`;
+const SELECT = `SELECT t.*,t.due_date::text AS due_date,l.public_id AS lead_ref,l.name AS lead_name,l.segment AS lead_segment,l.archived_at AS lead_archived_at,oc.id AS office_client_ref_id,oc.code AS office_client_ref,oc.name AS office_client_name,oc.owner_id AS office_client_owner,oc.needs AS office_client_needs,u.name AS assignee_name,creator.name AS creator_name,finisher.name AS finisher_name,tcc.name AS cold_call_name,tcc.phone AS cold_call_phone,tcc.lead_id AS cold_call_lead_id FROM tenant.tasks t LEFT JOIN tenant.cold_calls tcc ON tcc.company_id=t.company_id AND tcc.id=t.cold_call_id LEFT JOIN tenant.leads l ON l.company_id=t.company_id AND l.id=t.lead_id LEFT JOIN tenant.office_clients oc ON oc.company_id=t.company_id AND oc.id=t.office_client_id LEFT JOIN tenant.users u ON u.company_id=t.company_id AND u.id=t.assignee_id LEFT JOIN tenant.users creator ON creator.company_id=t.company_id AND creator.id=t.created_by LEFT JOIN tenant.users finisher ON finisher.company_id=t.company_id AND finisher.id=t.completed_by`;
 const iso = (v: any) => (v ? new Date(v).toISOString() : null);
 export function taskGroup(due: string, today: string) {
   const delta =
@@ -101,6 +102,9 @@ export function taskDto(t: any, today: string) {
             archivedAt: iso(t.lead_archived_at),
           }
         : null,
+    coldCall: t.cold_call_id
+      ? { id: t.cold_call_id, name: t.cold_call_name, phone: t.cold_call_phone }
+      : null,
     assignee: t.assignee_id
       ? { id: t.assignee_id, name: t.assignee_name }
       : null,
@@ -268,6 +272,36 @@ export class TasksService {
       true,
     );
   }
+  /** Leads and cold calls owned by the assignee (by default the caller),
+   * leads first. Converted cold calls are left out: they are leads now. */
+  async linkOptions(p: Principal, q: TaskLinkQuery) {
+    await this.sales.access(p, "tasks.read");
+    if (!p.permissions.includes("leads.read")) throw new ForbiddenException();
+    if (await isOfficeCompany(this.db, p))
+      throw new BadRequestException("Use lead-options for an office");
+    const who = q.assigneeId ?? p.id;
+    if (!canSee(p, who)) throw new ForbiddenException();
+    const like = q.q ? "%" + q.q.replace(/[\\%_]/g, "\\$&") + "%" : null;
+    return this.db.tenant(
+      p.companyId!,
+      async (c) => {
+        const leads = (
+          await c.query(
+            `SELECT 'lead' AS kind,id,public_id AS reference,name,phone FROM tenant.leads WHERE company_id=$1 AND owner_user_id=$2 AND archived_at IS NULL AND ($3::text IS NULL OR name->>'en' ILIKE $3 OR name->>'ar' ILIKE $3 OR public_id ILIKE $3 OR phone ILIKE $3) ORDER BY (brokerage_status='new_lead' OR (brokerage_status IS NULL AND stage='new')) DESC,created_at DESC,id LIMIT $4`,
+            [p.companyId, who, like, q.limit],
+          )
+        ).rows;
+        const coldCalls = (
+          await c.query(
+            `SELECT 'cold_call' AS kind,id,NULL AS reference,jsonb_build_object('en',name,'ar',name) AS name,phone,pipeline_status AS "pipelineStatus" FROM tenant.cold_calls WHERE company_id=$1 AND owner_user_id=$2 AND lead_id IS NULL AND ($3::text IS NULL OR name ILIKE $3 OR phone ILIKE $3) ORDER BY created_at DESC,id LIMIT $4`,
+            [p.companyId, who, like, q.limit],
+          )
+        ).rows;
+        return { items: [...leads, ...coldCalls], leads: leads.length, coldCalls: coldCalls.length };
+      },
+      true,
+    );
+  }
   async list(p: Principal, q: TaskQuery) {
     await this.sales.access(p, "tasks.read");
     const office = await isOfficeCompany(this.db, p);
@@ -299,6 +333,10 @@ export class TasksService {
             (office ? "t.office_client_id=$" : "t.lead_id=$") + args.length,
           );
         }
+        if (q.coldCallId) {
+          args.push(q.coldCallId);
+          where.push("t.cold_call_id=$" + args.length);
+        }
         if (q.assigneeId?.toLowerCase() === "unassigned")
           where.push("t.assignee_id IS NULL");
         else if (q.assigneeId) {
@@ -311,11 +349,11 @@ export class TasksService {
           // Hidden clients must not be findable by name through their tasks.
           const visible = clientProjectSql("oc", projects, args);
           where.push(
-            `(t.title->>'en' ILIKE ${n} OR t.title->>'ar' ILIKE ${n} OR t.description ILIKE ${n} OR t.public_id ILIKE ${n} OR l.name->>'en' ILIKE ${n} OR l.name->>'ar' ILIKE ${n} OR ${office && members !== null ? "(oc.owner_id=ANY($3::uuid[]) AND " + visible + " AND oc.name ILIKE " + n + ")" : "oc.name ILIKE " + n})`,
+            `(t.title->>'en' ILIKE ${n} OR t.title->>'ar' ILIKE ${n} OR t.description ILIKE ${n} OR t.public_id ILIKE ${n} OR l.name->>'en' ILIKE ${n} OR l.name->>'ar' ILIKE ${n} OR tcc.name ILIKE ${n} OR ${office && members !== null ? "(oc.owner_id=ANY($3::uuid[]) AND " + visible + " AND oc.name ILIKE " + n + ")" : "oc.name ILIKE " + n})`,
           );
         }
         const joins =
-          " FROM tenant.tasks t LEFT JOIN tenant.leads l ON l.company_id=t.company_id AND l.id=t.lead_id LEFT JOIN tenant.office_clients oc ON oc.company_id=t.company_id AND oc.id=t.office_client_id";
+          " FROM tenant.tasks t LEFT JOIN tenant.cold_calls tcc ON tcc.company_id=t.company_id AND tcc.id=t.cold_call_id LEFT JOIN tenant.leads l ON l.company_id=t.company_id AND l.id=t.lead_id LEFT JOIN tenant.office_clients oc ON oc.company_id=t.company_id AND oc.id=t.office_client_id";
         const counts = (
           await c.query(
             "SELECT " +
@@ -331,7 +369,7 @@ export class TasksService {
         ).rows;
         const byAssignee = (
           await c.query(
-            "SELECT t.assignee_id AS id,u.name,count(*)::int AS open FROM tenant.tasks t LEFT JOIN tenant.leads l ON l.company_id=t.company_id AND l.id=t.lead_id LEFT JOIN tenant.office_clients oc ON oc.company_id=t.company_id AND oc.id=t.office_client_id LEFT JOIN tenant.users u ON u.company_id=t.company_id AND u.id=t.assignee_id WHERE " +
+            "SELECT t.assignee_id AS id,u.name,count(*)::int AS open FROM tenant.tasks t LEFT JOIN tenant.cold_calls tcc ON tcc.company_id=t.company_id AND tcc.id=t.cold_call_id LEFT JOIN tenant.leads l ON l.company_id=t.company_id AND l.id=t.lead_id LEFT JOIN tenant.office_clients oc ON oc.company_id=t.company_id AND oc.id=t.office_client_id LEFT JOIN tenant.users u ON u.company_id=t.company_id AND u.id=t.assignee_id WHERE " +
               where.join(" AND ") +
               " AND t.status='open' GROUP BY t.assignee_id,u.name ORDER BY count(*) DESC,t.assignee_id",
             args,
@@ -436,7 +474,34 @@ export class TasksService {
         throw new ForbiddenException();
       if (leadId) await officeClientLink(c, p, leadId, assigneeId);
     }
+    // A task is about a lead or a cold call, not both. Picking a lead clears
+    // the cold call unless one is sent too (which is refused).
+    const coldCallId = office
+      ? null
+      : input.coldCallId === undefined
+        ? input.leadId
+          ? null
+          : (old?.cold_call_id ?? null)
+        : input.coldCallId;
+    if (leadId && coldCallId)
+      throw new BadRequestException("Link the task to a lead or a cold call, not both");
     if (!office && !canSee(p, assigneeId)) throw new ForbiddenException();
+    if (coldCallId && coldCallId !== old?.cold_call_id) {
+      if (!p.permissions.includes("leads.read"))
+        throw new ForbiddenException("Lead access is required to link a task");
+      const cc = (
+        await c.query(
+          "SELECT owner_user_id,lead_id FROM tenant.cold_calls WHERE company_id=$1 AND id=$2",
+          [p.companyId, coldCallId],
+        )
+      ).rows[0];
+      if (!cc || (isRestricted(p) && !canSee(p, cc.owner_user_id)))
+        throw new BadRequestException("Choose a cold call from this company");
+      if (cc.lead_id)
+        throw new BadRequestException(
+          "This cold call is already a lead: link the task to the lead",
+        );
+    }
     if (!office && leadId !== old?.lead_id && leadId) {
       if (!p.permissions.includes("leads.read"))
         throw new ForbiddenException("Lead access is required to link a task");
@@ -472,12 +537,13 @@ export class TasksService {
       input.dueDate === undefined
         ? (old?.due_date ?? (await this.clock(c)).today)
         : taskDate(input.dueDate);
-    return { leadId, assigneeId, dueDate };
+    return { leadId, coldCallId, assigneeId, dueDate };
   }
   snapshot(t: any) {
     return {
       title: t.title,
       leadId: t.office_client_id ?? t.lead_id,
+      coldCallId: t.cold_call_id ?? null,
       assigneeId: t.assignee_id,
       dueDate: t.due_date,
       priority: t.priority,
@@ -501,7 +567,12 @@ export class TasksService {
       resourceId: t.id,
       before: before ? this.snapshot(before) : undefined,
       after: { ...this.snapshot(t), ...(reason ? { reason } : {}) },
-      payload: { taskId: t.id, leadId: t.lead_id, status: t.status },
+      payload: {
+        taskId: t.id,
+        leadId: t.lead_id,
+        coldCallId: t.cold_call_id ?? null,
+        status: t.status,
+      },
     });
     const ids = new Set<string>([before?.lead_id, t.lead_id].filter(Boolean));
     for (const id of ids) {
@@ -540,7 +611,7 @@ export class TasksService {
       const v = await this.validate(c, p, b, undefined, office);
       const t = (
         await c.query(
-          `INSERT INTO tenant.tasks(company_id,public_id,title,description,lead_id,assignee_id,due_date,priority,created_by,updated_by,office_client_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$9,$10) RETURNING id`,
+          `INSERT INTO tenant.tasks(company_id,public_id,title,description,lead_id,assignee_id,due_date,priority,created_by,updated_by,office_client_id,cold_call_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$9,$10,$11) RETURNING id`,
           [
             p.companyId,
             "T-" + randomBytes(6).toString("hex").toUpperCase(),
@@ -552,6 +623,7 @@ export class TasksService {
             b.priority,
             p.id,
             office ? v.leadId : null,
+            v.coldCallId,
           ],
         )
       ).rows[0];
@@ -574,7 +646,7 @@ export class TasksService {
           throw new ConflictException("Reopen this task before editing it");
         const v = await this.validate(c, p, b, old, office);
         await c.query(
-          `UPDATE tenant.tasks SET title=$3,description=$4,lead_id=$5,assignee_id=$6,due_date=$7,priority=$8,office_client_id=$10,version=version+1,updated_by=$9,updated_at=now() WHERE company_id=$1 AND id=$2`,
+          `UPDATE tenant.tasks SET title=$3,description=$4,lead_id=$5,assignee_id=$6,due_date=$7,priority=$8,office_client_id=$10,cold_call_id=$11,version=version+1,updated_by=$9,updated_at=now() WHERE company_id=$1 AND id=$2`,
           [
             p.companyId,
             id,
@@ -586,6 +658,7 @@ export class TasksService {
             b.priority,
             p.id,
             office ? v.leadId : null,
+            v.coldCallId,
           ],
         );
         const t = await this.row(c, p, id, false, office);

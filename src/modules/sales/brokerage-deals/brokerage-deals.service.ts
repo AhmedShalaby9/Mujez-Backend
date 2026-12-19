@@ -328,6 +328,11 @@ export class BrokerageDealsService {
       "UPDATE tenant.cold_calls SET lead_id=$3,pipeline_status=NULL,converted_at=now(),follow_up_at=NULL,updated_at=now(),version=version+1 WHERE company_id=$1 AND id=$2",
       [p.companyId, cc.id, leadId],
     );
+    // Its tasks follow it to the lead.
+    await c.query(
+      "UPDATE tenant.tasks SET lead_id=$3,cold_call_id=NULL,version=version+1,updated_at=now() WHERE company_id=$1 AND cold_call_id=$2",
+      [p.companyId, cc.id, leadId],
+    );
     await c.query(
       "INSERT INTO tenant.cold_call_activities(company_id,cold_call_id,actor_id,kind,notes,details) VALUES($1,$2,$3,'converted','',$4)",
       [

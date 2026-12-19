@@ -56,6 +56,10 @@ export class TaskQuery {
   @ApiPropertyOptional({ format: "uuid" })
   leadId?: string;
   @IsOptional()
+  @IsUUID()
+  @ApiPropertyOptional({ format: "uuid" })
+  coldCallId?: string;
+  @IsOptional()
   @Matches(
     /^(unassigned|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i,
   )
@@ -86,6 +90,11 @@ export class TaskInput extends SalesRequest {
   @IsUUID()
   @ApiPropertyOptional({ type: String, format: "uuid", nullable: true })
   leadId?: string | null;
+  /** A task about a cold call instead of a lead (not both). */
+  @IsOptional()
+  @IsUUID()
+  @ApiPropertyOptional({ type: String, format: "uuid", nullable: true })
+  coldCallId?: string | null;
   @IsOptional()
   @IsUUID()
   @ApiPropertyOptional({ type: String, format: "uuid", nullable: true })
@@ -118,4 +127,25 @@ export class TaskStatus extends SalesRequest {
   @MaxLength(500)
   @ApiPropertyOptional()
   reason?: string;
+}
+
+/** The leads and cold calls a task can be about, for one assignee. */
+export class TaskLinkQuery {
+  @IsOptional()
+  @IsUUID()
+  @ApiPropertyOptional({ format: "uuid", description: "Defaults to the caller" })
+  assigneeId?: string;
+  @IsOptional()
+  @IsString()
+  @Transform(trim)
+  @MaxLength(100)
+  @ApiPropertyOptional()
+  q?: string;
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(100)
+  @ApiPropertyOptional({ default: 30 })
+  limit = 30;
 }
