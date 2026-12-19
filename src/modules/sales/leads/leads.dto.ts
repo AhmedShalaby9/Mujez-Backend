@@ -238,6 +238,11 @@ export class SalesQuery {
   @IsIn(["true", "false"])
   @ApiPropertyOptional({ enum: ["true", "false"] })
   hasDeal?: string;
+  /** Also return the counts behind the app's quick chips and status list. */
+  @IsOptional()
+  @IsIn(["true"])
+  @ApiPropertyOptional({ enum: ["true"] })
+  counts?: string;
 }
 /** The pipeline list: the sales filters plus leads-only / cold-calls-only.
  * Kept out of SalesQuery, whose subclasses (documents) use `kind` themselves. */
