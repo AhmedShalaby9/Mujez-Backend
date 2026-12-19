@@ -139,6 +139,11 @@ test("deal client picker lists Pipeline cold calls that are not lost", async () 
 
 test("a deal from a cold call turns it into a lead silently and marks it", async () => {
   const cc = await coldCall();
+  // A task about the cold call moves to the new lead.
+  const task = await row(
+    "INSERT INTO tenant.tasks(company_id,public_id,title,cold_call_id,assignee_id,due_date,priority) VALUES($1,'T-CCDEAL','{\"en\":\"Call back\",\"ar\":\"Call back\"}',$2,$3,current_date,'med') RETURNING id",
+    [owner.companyId, cc.id, agent.id],
+  );
   h.state.principal = agent;
   const created = (
     await h.post(
@@ -163,6 +168,11 @@ test("a deal from a cold call turns it into a lead silently and marks it", async
   );
   assert.equal(after.lead_id, lead.id);
   assert.equal(after.pipeline_status, null);
+  const moved = await row(
+    "SELECT lead_id,cold_call_id FROM tenant.tasks WHERE company_id=$1 AND id=$2",
+    [owner.companyId, task.id],
+  );
+  assert.deepEqual(moved, { lead_id: lead.id, cold_call_id: null });
   assert.ok(after.converted_at);
   const act = await row(
     "SELECT details FROM tenant.cold_call_activities WHERE company_id=$1 AND cold_call_id=$2 AND kind='converted'",
