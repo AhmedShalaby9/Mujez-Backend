@@ -44,8 +44,10 @@ import {
   giveBackColdCalls,
 } from "./cold-call-expiry.js";
 // Unassigned, or handed back to a manager to hand out again.
-/** Never called: no call logged and no outcome yet. */
-const NOT_CALLED = "cc.last_called_at IS NULL AND cc.outcome IS NULL";
+/** Never called by its current holder: no outcome, and no call logged since
+ * its history was last cleared (a "Not interested" give-back starts it over). */
+const NOT_CALLED =
+  "cc.outcome IS NULL AND (cc.last_called_at IS NULL OR cc.last_called_at<=cc.history_from)";
 const DISTRIBUTABLE =
   "(cc.owner_user_id IS NULL OR cc.returned_at IS NOT NULL) AND cc.lead_id IS NULL AND coalesce(cc.outcome,'') NOT IN ('not_interested','closed_outside','wrong_number')";
 /** The list's order: overdue callbacks (oldest first), then never-called
@@ -176,7 +178,7 @@ export class ColdCallsService {
     const pending = last
       ? (
           await c.query(
-            "SELECT count(*)::int AS n FROM tenant.cold_calls WHERE company_id=$1 AND id=ANY($2::uuid[]) AND owner_user_id=$3 AND lead_id IS NULL AND pipeline_status IS NULL AND last_called_at IS NULL",
+            "SELECT count(*)::int AS n FROM tenant.cold_calls WHERE company_id=$1 AND id=ANY($2::uuid[]) AND owner_user_id=$3 AND lead_id IS NULL AND pipeline_status IS NULL AND outcome IS NULL AND (last_called_at IS NULL OR last_called_at<=history_from)",
             [p.companyId, last.cold_call_ids, p.id],
           )
         ).rows[0].n
