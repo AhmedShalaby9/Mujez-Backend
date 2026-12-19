@@ -31,9 +31,16 @@ export const CALL_OUTCOMES = [
   "interested",
   "callback",
 ] as const;
+/** "a,b,c" (or repeated query params) as a list of trimmed values. */
+const commaList = ({ value }: { value: unknown }) =>
+  (Array.isArray(value) ? value : String(value ?? "").split(","))
+    .map((v) => String(v).trim())
+    .filter(Boolean);
+/** A Cairo calendar date, YYYY-MM-DD. */
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
 export class ColdQuery {
   @IsOptional()
-  @IsIn(["unassigned", "returned"])
+  @IsIn(["assigned", "unassigned", "returned"])
   @ApiPropertyOptional()
   assignment?: string;
   @IsOptional() @IsIn(["mine", "all"]) @ApiPropertyOptional() view?: string;
@@ -44,7 +51,27 @@ export class ColdQuery {
   @IsOptional() @IsUUID() @ApiPropertyOptional() ownerId?: string;
   /** Contacts owned by a sales team's members or its leader. */
   @IsOptional() @IsUUID() @ApiPropertyOptional() teamId?: string;
-  @IsOptional() @IsIn(CALL_OUTCOMES) @ApiPropertyOptional() outcome?: string;
+  @IsOptional()
+  @IsIn([...CALL_OUTCOMES, "none"])
+  @ApiPropertyOptional({ description: '"none" = never called yet' })
+  outcome?: string;
+  /** Several last outcomes at once; "none" = never called yet. */
+  @IsOptional()
+  @Transform(commaList)
+  @IsArray()
+  @ArrayMaxSize(20)
+  @IsIn([...CALL_OUTCOMES, "none"], { each: true })
+  @ApiPropertyOptional({
+    type: String,
+    description: 'Comma-separated last outcomes; "none" = never called yet',
+  })
+  outcomes?: string[];
+  /** Added on or after / on or before this Cairo date (YYYY-MM-DD). */
+  @IsOptional() @Matches(DAY) @ApiPropertyOptional() addedFrom?: string;
+  @IsOptional() @Matches(DAY) @ApiPropertyOptional() addedTo?: string;
+  /** Last called on or after / on or before this Cairo date (YYYY-MM-DD). */
+  @IsOptional() @Matches(DAY) @ApiPropertyOptional() calledFrom?: string;
+  @IsOptional() @Matches(DAY) @ApiPropertyOptional() calledTo?: string;
   @IsOptional() @IsString() @MaxLength(100) @ApiPropertyOptional() q?: string;
   @IsOptional()
   @IsString()

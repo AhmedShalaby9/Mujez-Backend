@@ -44,6 +44,8 @@ import {
   giveBackColdCalls,
 } from "./cold-call-expiry.js";
 // Unassigned, or handed back to a manager to hand out again.
+/** Never called: no call logged and no outcome yet. */
+const NOT_CALLED = "cc.last_called_at IS NULL AND cc.outcome IS NULL";
 const DISTRIBUTABLE =
   "(cc.owner_user_id IS NULL OR cc.returned_at IS NOT NULL) AND cc.lead_id IS NULL AND coalesce(cc.outcome,'') NOT IN ('not_interested','closed_outside','wrong_number')";
 /** The shortest comment that counts when one is required. */
@@ -891,12 +893,14 @@ export class ColdCallsService {
       }
       if (q.teamId)
         base.push(teamOwnerWhere(args, q.teamId, "cc.owner_user_id"));
+      if (q.assignment === "assigned")
+        base.push("cc.owner_user_id IS NOT NULL AND cc.returned_at IS NULL");
       if (q.assignment === "unassigned") base.push("cc.owner_user_id IS NULL");
       if (q.assignment === "returned") base.push("cc.returned_at IS NOT NULL");
       const baseSql = base.join(" AND ");
       const summary = (
         await c.query(
-          `SELECT count(*) FILTER(WHERE cc.lead_id IS NULL AND coalesce(cc.outcome,'') NOT IN ('not_interested','closed_outside','wrong_number'))::int AS open,count(*) FILTER(WHERE cc.lead_id IS NULL AND cc.follow_up_at<=now())::int AS due,count(*) FILTER(WHERE cc.lead_id IS NULL AND (cc.follow_up_at AT TIME ZONE 'Africa/Cairo')::date=(now() AT TIME ZONE 'Africa/Cairo')::date)::int AS today,count(*) FILTER(WHERE cc.lead_id IS NULL AND (cc.follow_up_at AT TIME ZONE 'Africa/Cairo')::date>(now() AT TIME ZONE 'Africa/Cairo')::date)::int AS upcoming,count(*) FILTER(WHERE cc.returned_at IS NOT NULL)::int AS returned FROM tenant.cold_calls cc WHERE ${baseSql}`,
+          `SELECT count(*) FILTER(WHERE cc.lead_id IS NULL AND coalesce(cc.outcome,'') NOT IN ('not_interested','closed_outside','wrong_number'))::int AS open,count(*) FILTER(WHERE cc.lead_id IS NULL AND cc.follow_up_at<=now())::int AS due,count(*) FILTER(WHERE cc.lead_id IS NULL AND (cc.follow_up_at AT TIME ZONE 'Africa/Cairo')::date=(now() AT TIME ZONE 'Africa/Cairo')::date)::int AS today,count(*) FILTER(WHERE cc.lead_id IS NULL AND (cc.follow_up_at AT TIME ZONE 'Africa/Cairo')::date>(now() AT TIME ZONE 'Africa/Cairo')::date)::int AS upcoming,count(*) FILTER(WHERE cc.returned_at IS NOT NULL)::int AS returned,count(*) FILTER(WHERE ${NOT_CALLED} AND cc.lead_id IS NULL AND cc.pipeline_status IS NULL)::int AS "notCalled" FROM tenant.cold_calls cc WHERE ${baseSql}`,
           args,
         )
       ).rows[0];
@@ -929,9 +933,38 @@ export class ColdCallsService {
                   ? "cc.lead_id IS NULL AND coalesce(cc.outcome,'') NOT IN ('not_interested','closed_outside','wrong_number')"
                   : "cc.lead_id IS NULL",
         );
-      if (q.outcome) {
-        args.push(q.outcome);
-        where.push("cc.outcome=$" + args.length);
+      const outcomes = [
+        ...new Set([...(q.outcomes ?? []), ...(q.outcome ? [q.outcome] : [])]),
+      ];
+      if (outcomes.length) {
+        const real = outcomes.filter((o) => o !== "none");
+        const any: string[] = [];
+        if (outcomes.includes("none")) any.push(NOT_CALLED);
+        if (real.length) {
+          args.push(real);
+          any.push("cc.outcome=ANY($" + args.length + "::text[])");
+        }
+        where.push("(" + any.join(" OR ") + ")");
+      }
+      for (const [from, to, column] of [
+        [q.addedFrom, q.addedTo, "cc.created_at"],
+        [q.calledFrom, q.calledTo, "cc.last_called_at"],
+      ] as const) {
+        if (from && to && from > to)
+          throw new BadRequestException("The start date is after the end date");
+        for (const [day, op] of [
+          [from, ">="],
+          [to, "<="],
+        ] as const)
+          if (day) {
+            const d = new Date(day + "T00:00:00Z");
+            if (Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== day)
+              throw new BadRequestException("Choose a valid date");
+            args.push(day);
+            where.push(
+              `(${column} AT TIME ZONE 'Africa/Cairo')::date${op}$${args.length}::date`,
+            );
+          }
       }
       if (q.callback && q.callback !== "all") {
         where.push("cc.lead_id IS NULL AND cc.follow_up_at IS NOT NULL");
