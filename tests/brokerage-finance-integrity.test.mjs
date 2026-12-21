@@ -126,7 +126,8 @@ async function approvedContract() {
     await h.post(`brokerage/deals/${created.id}/decision`, {
       requestId: randomUUID(),
       version: 0,
-      decision: "approved", developerCommissionBps: 500,
+      decision: "approved",
+      developerCommissionBps: 500,
     })
   ).body;
 }
@@ -286,4 +287,54 @@ test("brokerage reports and overview count approved contracts, open deals and de
   assert.equal(overview.metrics.pipeline.saleCount, 1); // the EOI
   assert.equal(overview.metrics.pipeline.saleValueMinor, "500000000");
   assert.equal(overview.metrics.paidCommissionMtd, "75000");
+});
+
+test("company overview carries the Today home stats: pipeline by lead status, comparisons, teams and top consultants", async () => {
+  await h.db.query(
+    'INSERT INTO tenant.leads(company_id,public_id,name,phone,segment,want,source,owner_user_id,brokerage_status,budget_minor) VALUES($1,\'L-HOT\',\'{"en":"Hot","ar":"Hot"}\',\'+201000000098\',\'res\',\'{"en":"Villa","ar":"Villa"}\',\'manual\',$2,\'hot_case\',700000000)',
+    [owner.companyId, agent.id],
+  );
+  h.state.principal = owner;
+  const home = (await h.get("company-overview")).body.home;
+  const hot = home.leadPipeline.byStatus.find((r) => r.status === "hot_case");
+  assert.equal(hot.count, 1);
+  assert.equal(hot.budgetMinor, "700000000");
+  assert.ok(
+    !home.leadPipeline.byStatus.some((r) => r.status === "closed_deal"),
+  );
+  assert.equal(home.leadPipeline.addedWeekly.length, 8);
+  assert.equal(home.leadPipeline.addedWeekly[7].to, today);
+  assert.ok(BigInt(home.leadPipeline.addedMonthMinor) >= 0n);
+  const signed = (
+    await h.db.query(
+      "SELECT count(*)::int n FROM tenant.brokerage_deals WHERE company_id=$1 AND status='contracted' AND approval_status='approved' AND (contracted_at AT TIME ZONE 'Africa/Cairo')::date>=date_trunc('month',$2::date)",
+      [owner.companyId, today],
+    )
+  ).rows[0].n;
+  assert.equal(home.signedMtd.count, signed);
+  assert.equal(home.signedPrevMonth.count, 0);
+  assert.equal(typeof home.newLeadsPrev7d, "number");
+  // Company scope: standings, no per-person list.
+  assert.equal(home.members, null);
+  assert.ok(Array.isArray(home.teams));
+  const top = home.topConsultants.find((x) => x.name === "Agent Ali");
+  assert.equal(top.signed, signed);
+  // An agent sees their own numbers only, without company standings.
+  h.state.principal = agent;
+  const mine = (await h.get("company-overview")).body.home;
+  assert.equal(mine.teams, null);
+  assert.equal(mine.topConsultants, null);
+  assert.equal(mine.members, null);
+  // A team leader gets each person's counts.
+  h.state.principal = {
+    ...agent,
+    scope: "team",
+    teamUserIds: [agent.id, admin.id],
+  };
+  const team = (await h.get("company-overview")).body.home;
+  const ali = team.members.find((m) => m.name === "Agent Ali");
+  assert.equal(ali.toContact, 1);
+  assert.equal(typeof ali.lateTasks, "number");
+  assert.equal(typeof ali.openDeals, "number");
+  assert.equal(team.teams, null);
 });

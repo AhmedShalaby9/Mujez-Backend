@@ -6,6 +6,12 @@ import type { Principal } from "../../../common/auth/access.js";
 import { DatabaseService } from "../../../infrastructure/database/database.service.js";
 import { SalesService } from "../../sales/leads/sales.service.js";
 import { CompanyReportsService } from "./reports.service.js";
+/** Lead statuses that are out of the pipeline. */
+const CLOSED = "'closed_deal','closed_outside','non_potential','wrong_number'";
+const MONTH = "date_trunc('month',$3::date)::date";
+const PREV = "(date_trunc('month',$3::date)-interval '1 month')::date";
+/** The same day of last month, or its last day when it is shorter. */
+const PREV_TO = `least((date_trunc('month',$3::date)-interval '1 month')::date+($3::date-${MONTH}),${MONTH}-1)`;
 @Injectable()
 export class CompanyOverviewService {
   constructor(
@@ -204,6 +210,10 @@ export class CompanyOverviewService {
             ).rows[0].n,
             "/company/reservations",
           );
+        // The brokerage app's Today screen: pipeline by lead status, comparisons
+        // with the previous period, per-person counts and team standings.
+        if (brokerage && can("leads.read"))
+          result.home = await this.home(c, p, dated);
         if (can("units.read")) {
           const rows = (
             await c.query(
@@ -256,5 +266,87 @@ export class CompanyOverviewService {
       },
       true,
     );
+  }
+
+  private async home(c: any, p: Principal, dated: unknown[]) {
+    const seg = "($2::text IS NULL OR l.segment=$2)";
+    const open = `l.archived_at IS NULL AND l.brokerage_status IS NOT NULL AND l.brokerage_status NOT IN (${CLOSED})`;
+    const one = async (sql: string, args = dated) =>
+      (await c.query(sql, args)).rows[0];
+    const leadPipeline = {
+      byStatus: (
+        await c.query(
+          `SELECT l.brokerage_status AS status,count(*)::int AS count,coalesce(sum(l.budget_minor),0)::text AS "budgetMinor" FROM tenant.leads l WHERE l.company_id=$1 AND $3::date IS NOT NULL AND ${open} AND ($4::uuid[] IS NULL OR l.owner_user_id=ANY($4::uuid[])) AND ${seg} GROUP BY 1 ORDER BY 1`,
+          dated,
+        )
+      ).rows,
+      // Budget of the leads created in each of the last 8 weeks (oldest
+      // first, the last one ends today): pipeline added, not a snapshot.
+      addedWeekly: (
+        await c.query(
+          `SELECT (($3::date-6-7*w))::text AS "from",($3::date-7*w)::text AS "to",count(l.id)::int AS count,coalesce(sum(l.budget_minor),0)::text AS "budgetMinor" FROM generate_series(0,7) w LEFT JOIN tenant.leads l ON l.company_id=$1 AND l.created_at>=(($3::date-6-7*w)::timestamp AT TIME ZONE 'Africa/Cairo') AND l.created_at<(($3::date-7*w+1)::timestamp AT TIME ZONE 'Africa/Cairo') AND ($4::uuid[] IS NULL OR l.owner_user_id=ANY($4::uuid[])) AND ${seg} GROUP BY w ORDER BY w DESC`,
+          dated,
+        )
+      ).rows,
+      // Budget added this month to date vs the same days of last month.
+      ...(await one(
+        `SELECT coalesce(sum(l.budget_minor) FILTER(WHERE d>=${MONTH}),0)::text AS "addedMonthMinor",coalesce(sum(l.budget_minor) FILTER(WHERE d BETWEEN ${PREV} AND ${PREV_TO}),0)::text AS "addedPrevMonthMinor" FROM tenant.leads l,LATERAL (SELECT (l.created_at AT TIME ZONE 'Africa/Cairo')::date AS d) x WHERE l.company_id=$1 AND l.created_at>=((${PREV})::timestamp AT TIME ZONE 'Africa/Cairo') AND ($4::uuid[] IS NULL OR l.owner_user_id=ANY($4::uuid[])) AND ${seg}`,
+      )),
+    };
+    const signedSql = (from: string, to: string) =>
+      `SELECT count(*)::int AS count,coalesce(sum(d.unit_value_minor),0)::text AS "valueMinor" FROM tenant.brokerage_deals d LEFT JOIN tenant.leads l ON l.company_id=d.company_id AND l.id=d.lead_id WHERE d.company_id=$1 AND d.status='contracted' AND d.approval_status='approved' AND (d.contracted_at AT TIME ZONE 'Africa/Cairo')::date BETWEEN ${from} AND ${to} AND ($4::uuid[] IS NULL OR d.agent_id=ANY($4::uuid[])) AND ${seg}`;
+    const home: any = {
+      leadPipeline,
+      signedMtd: await one(signedSql(MONTH, "$3::date")),
+      signedPrevMonth: await one(signedSql(PREV, PREV_TO)),
+      newLeadsPrev7d: (
+        await one(
+          `SELECT count(*)::int AS n FROM tenant.leads l WHERE l.company_id=$1 AND l.created_at>=(($3::date-13)::timestamp AT TIME ZONE 'Africa/Cairo') AND l.created_at<(($3::date-6)::timestamp AT TIME ZONE 'Africa/Cairo') AND ($4::uuid[] IS NULL OR l.owner_user_id=ANY($4::uuid[])) AND ${seg}`,
+        )
+      ).n,
+      members: null,
+      teams: null,
+      topConsultants: null,
+    };
+    const ids = visibleUsers(p);
+    // A leader's or manager's people, with what each has waiting.
+    if (ids && ids.length > 1)
+      home.members = (
+        await c.query(
+          `SELECT u.id,u.name,
+            (SELECT count(*)::int FROM tenant.leads l WHERE l.company_id=u.company_id AND l.owner_user_id=u.id AND ${open} AND l.brokerage_status NOT IN ('eoi','reserved') AND ${seg} AND ${NOT_CONTACTED_SQL}) AS "toContact",
+            (SELECT count(*)::int FROM tenant.tasks t LEFT JOIN tenant.leads l ON l.company_id=t.company_id AND l.id=t.lead_id WHERE t.company_id=u.company_id AND t.assignee_id=u.id AND t.status='open' AND t.due_date<$3::date AND ${seg}) AS "lateTasks",
+            (SELECT count(*)::int FROM tenant.brokerage_deals d LEFT JOIN tenant.leads l ON l.company_id=d.company_id AND l.id=d.lead_id WHERE d.company_id=u.company_id AND d.agent_id=u.id AND d.status IN ('eoi','reservation') AND d.approval_status<>'rejected' AND ${seg}) AS "openDeals"
+           FROM tenant.users u WHERE u.company_id=$1 AND u.id=ANY($4::uuid[]) AND u.deleted_at IS NULL ORDER BY u.name,u.id`,
+          dated,
+        )
+      ).rows;
+    // Company-wide roles: teams and consultants ranked by this quarter's
+    // approved contracts, with reservations still open.
+    if (!ids) {
+      const quarter = [dated[0], dated[1], dated[2]];
+      const won = `d.status='contracted' AND d.approval_status='approved' AND (d.contracted_at AT TIME ZONE 'Africa/Cairo')::date BETWEEN date_trunc('quarter',$3::date)::date AND $3::date`;
+      const held = `d.status='reservation' AND d.approval_status<>'rejected'`;
+      const deals = `tenant.brokerage_deals d LEFT JOIN tenant.leads l ON l.company_id=d.company_id AND l.id=d.lead_id`;
+      home.teams = (
+        await c.query(
+          `SELECT t.id,t.name,lu.name AS leader,(SELECT count(*)::int FROM tenant.users m WHERE m.company_id=t.company_id AND m.team_id=t.id AND m.deleted_at IS NULL) AS members,
+            coalesce(sum(d.unit_value_minor) FILTER(WHERE ${won}),0)::text AS "signedMinor",count(d.id) FILTER(WHERE ${won})::int AS signed,
+            coalesce(sum(d.unit_value_minor) FILTER(WHERE ${held}),0)::text AS "reservedMinor",count(d.id) FILTER(WHERE ${held})::int AS reserved
+           FROM tenant.teams t LEFT JOIN tenant.users lu ON lu.company_id=t.company_id AND lu.id=t.lead_user_id
+           LEFT JOIN tenant.users u ON u.company_id=t.company_id AND u.team_id=t.id
+           LEFT JOIN ${deals} ON d.company_id=u.company_id AND d.agent_id=u.id AND ${seg}
+           WHERE t.company_id=$1 GROUP BY t.id,t.name,lu.name ORDER BY sum(d.unit_value_minor) FILTER(WHERE ${won} OR ${held}) DESC NULLS LAST,t.name`,
+          quarter,
+        )
+      ).rows;
+      home.topConsultants = (
+        await c.query(
+          `SELECT u.id,u.name,tm.name AS team,count(*)::int AS signed,sum(d.unit_value_minor)::text AS "signedMinor" FROM ${deals} JOIN tenant.users u ON u.company_id=d.company_id AND u.id=d.agent_id LEFT JOIN tenant.teams tm ON tm.company_id=u.company_id AND tm.id=u.team_id WHERE d.company_id=$1 AND ${won} AND ${seg} GROUP BY u.id,u.name,tm.name ORDER BY sum(d.unit_value_minor) DESC,u.name LIMIT 3`,
+          quarter,
+        )
+      ).rows;
+    }
+    return home;
   }
 }
