@@ -1661,7 +1661,16 @@ export class OfficeService {
           )
         ).rows[0].n,
       );
-      if (used + BigInt(bytes.length) > 104857600n)
+      const policy = (
+        await c.query(
+          "SELECT storage_limit FROM platform.inventory_policy WHERE company_id=$1",
+          [p.companyId],
+        )
+      ).rows[0];
+      const limit = policy?.storage_limit == null
+        ? 104857600n
+        : BigInt(policy.storage_limit) * 1073741824n;
+      if (used + BigInt(bytes.length) > limit)
         throw new ConflictException("Office file storage limit reached");
       const id = randomUUID();
       const storageKey = r2Storage.enabled
