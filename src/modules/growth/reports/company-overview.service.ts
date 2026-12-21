@@ -83,7 +83,7 @@ export class CompanyOverviewService {
         if (can("pipeline.read") && brokerage)
           result.metrics.pipeline = (
             await c.query(
-              "SELECT coalesce(sum(d.unit_value_minor),0)::text AS \"saleValueMinor\",count(*)::int AS \"saleCount\",0 AS \"leaseCount\" FROM tenant.brokerage_deals d LEFT JOIN tenant.leads l ON l.company_id=d.company_id AND l.id=d.lead_id WHERE d.company_id=$1 AND d.status IN ('eoi','reservation') AND d.approval_status<>'rejected' AND ($3::uuid[] IS NULL OR d.agent_id=ANY($3::uuid[])) AND ($2::text IS NULL OR l.segment=$2)",
+              "SELECT coalesce(sum(d.unit_value_minor),0)::text AS \"saleValueMinor\",count(*)::int AS \"saleCount\",0 AS \"leaseCount\",count(*) FILTER(WHERE d.status='eoi')::int AS \"eoiCount\",coalesce(sum(d.unit_value_minor) FILTER(WHERE d.status='eoi'),0)::text AS \"eoiValueMinor\",count(*) FILTER(WHERE d.status='reservation')::int AS \"reservedCount\",coalesce(sum(d.unit_value_minor) FILTER(WHERE d.status='reservation'),0)::text AS \"reservedValueMinor\" FROM tenant.brokerage_deals d LEFT JOIN tenant.leads l ON l.company_id=d.company_id AND l.id=d.lead_id WHERE d.company_id=$1 AND d.status IN ('eoi','reservation') AND d.approval_status<>'rejected' AND ($3::uuid[] IS NULL OR d.agent_id=ANY($3::uuid[])) AND ($2::text IS NULL OR l.segment=$2)",
               params,
             )
           ).rows[0];
