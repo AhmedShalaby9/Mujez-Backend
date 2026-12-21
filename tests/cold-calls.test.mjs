@@ -47,7 +47,7 @@ afterEach(() => {
   h.state.failAudit = false;
 });
 const mapping = { nameColumn: 1, phoneColumn: 2 };
-test("Egyptian mobiles import without +20: 01…, 1… and 201…", async () => {
+test("Egyptian numbers import without +20: 01…, 1…, 201… and local landlines", async () => {
   const r = await parseColdFile(
     {
       buffer: Buffer.from(
@@ -59,11 +59,11 @@ test("Egyptian mobiles import without +20: 01…, 1… and 201…", async () => 
   );
   assert.deepEqual(
     r.rows.map((x) => x.phone),
-    ["+201012345678", "+201112345678", "+201212345678", "+201551234567", "+971501234567"],
+    ["+201012345678", "+201112345678", "+201212345678", "+201551234567", "+971501234567", "+20223456789"],
   );
   assert.deepEqual(
     r.errors.map((e) => e.row),
-    [7, 8],
+    [7],
   );
 });
 
@@ -71,7 +71,7 @@ test("phones pasted with hidden characters or without + are accepted", async () 
   const r = await parseColdFile(
     {
       buffer: Buffer.from(
-        "name,phone\nNbsp,01223480146\u00A0\nMarks,\u200E01020520617\u200F\nQuote,'01152289667\nDots,0102.255.3600\nUAE,971557171077\nKSA,966552680386\nZeros,00971501234567\nTab,\t01094713006\nWord,call me\n",
+        "name,phone\nNbsp,01223480146\u00A0\nMarks,\u200E01020520617\u200F\nQuote,'01152289667\nDots,0102.255.3600\nUAE,971557171077\nKSA,966552680386\nZeros,00971501234567\nTab,\t01094713006\nWord,call me\nLebanon,96170297126\nShortIntl,96512345678\nLocal8,44771069\nTooShort,1234567\nMansoura,0501234567\n",
       ),
       originalname: "pasted.csv",
     },
@@ -79,12 +79,34 @@ test("phones pasted with hidden characters or without + are accepted", async () 
   );
   assert.deepEqual(
     r.rows.map((x) => x.phone),
-    ["+201223480146", "+201020520617", "+201152289667", "+201022553600", "+971557171077", "+966552680386", "+971501234567", "+201094713006"],
+    ["+201223480146", "+201020520617", "+201152289667", "+201022553600", "+971557171077", "+966552680386", "+971501234567", "+201094713006", "+96170297126", "+96512345678", "+44771069", "+20501234567"],
   );
-  assert.deepEqual(r.errors.map((e) => e.row), [10]);
+  // Letters and fewer than 8 digits are rejected; 0… landlines read as Egyptian.
+  assert.deepEqual(r.errors.map((e) => e.row), [10, 14]);
 });
 
-test("CSV and XLSX honor the chosen column mapping in any order, preserve phone text, reject formulas/numbers/oversized/too-narrow sheets", async () => {
+test("XLSX phone cells saved as numbers, formulas, links or rich text are read as their digits", async () => {
+  const w = new ExcelJS.Workbook();
+  const s = w.addWorksheet("Contacts");
+  s.addRow(["name", "phone"]);
+  s.addRow(["US", 19294230424]);
+  s.addRow(["KSA", 966540365857]);
+  s.addRow(["Float", 19294230424.0000001]);
+  s.addRow(["Formula", { formula: "B2*1", result: 393461849039 }]);
+  s.addRow(["Link", { text: "01274499161", hyperlink: "tel:01274499161" }]);
+  s.addRow(["Rich", { richText: [{ text: "0122" }, { text: "2103310" }] }]);
+  s.addRow(["Canada", "1(416)209-3944"]);
+  s.addRow(["Fraction", 12.5]);
+  const x = await parseColdFile({ buffer: Buffer.from(await w.xlsx.writeBuffer()), originalname: "c.xlsx" }, mapping);
+  assert.deepEqual(
+    x.rows.map((r) => r.phone),
+    ["+19294230424", "+966540365857", "+393461849039", "+201274499161", "+201222103310", "+14162093944"],
+  );
+  assert.equal(x.duplicate, 1);
+  assert.deepEqual(x.errors.map((e) => e.row), [9]);
+});
+
+test("CSV and XLSX honor the chosen column mapping in any order, preserve phone text, read formula results and whole numbers, reject oversized/too-narrow sheets", async () => {
   const parsed = await parseColdFile(
     { buffer: Buffer.from("\uFEFF" + data), originalname: "data.csv" },
     mapping,
@@ -107,9 +129,11 @@ test("CSV and XLSX honor the chosen column mapping in any order, preserve phone 
     mapping,
   );
   // The number cell lost its leading 0; it is read back as an Egyptian mobile.
-  assert.equal(x.rows.length, 2);
-  assert.equal(x.errors.length, 1);
+  // A formula is never run: its saved result is read like a typed value.
+  assert.equal(x.rows.length, 3);
+  assert.equal(x.errors.length, 0);
   assert.equal(x.rows[1].phone, "+201012345678");
+  assert.equal(x.rows[2].phone, "+201000000000");
   const swapped = await parseColdFile(
     {
       buffer: Buffer.from("phone,name\n01012345678,Someone"),
@@ -569,7 +593,7 @@ test("a workbook with several sheets: every visible sheet is listed and the chos
       row: 4,
       sheet: "November",
       reason:
-        "Use an Egyptian mobile (01…, 1… or 201…) or an international number (+country code).",
+        "Not a phone number. Use the number with its country code (e.g. +971 50…, 966 5…, 01…).",
     },
   ]);
   assert.deepEqual(

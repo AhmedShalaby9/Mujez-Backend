@@ -118,7 +118,7 @@ async function readColdBook(file: ColdFile | undefined): Promise<ColdSheet[]> {
  * A phone cell as typed or pasted: drop what is not a digit or a leading +
  * (spaces, no-break spaces, direction marks, dots, apostrophes), read Arabic
  * digits, turn a leading 00 into +, then add the country: Egyptian mobiles
- * get +20 and any other 11–15 digit number gets its missing +.
+ * and landlines get +20 and any other 8–15 digit number gets its missing +.
  */
 export function cleanPhone(value: string) {
   const ascii = value.replace(/[٠-٩۰-۹]/g, (c) =>
@@ -134,8 +134,30 @@ export function cleanPhone(value: string) {
   if (plus) return "+" + digits;
   const eg = egyptPhone(digits);
   if (eg !== digits) return eg;
-  if (/^[1-9][0-9]{10,14}$/.test(digits)) return "+" + digits;
+  // Egyptian landline written locally (02…, 03…, 040…).
+  if (/^0[2-9][0-9]{7,8}$/.test(digits)) return "+20" + digits.slice(1);
+  // Any other number without its +: take the digits as country code and number.
+  if (/^[1-9][0-9]{7,14}$/.test(digits)) return "+" + digits;
   return digits;
+}
+/**
+ * The text of a phone cell. Excel turns 01012345678 into the number
+ * 1012345678, so whole numbers are read as their digits (a number saved as
+ * 19294230424.0000001 too). A formula gives its last result, a link its
+ * text and rich text its runs; the formula itself is never run or kept.
+ */
+export function phoneCell(v: unknown): unknown {
+  if (typeof v === "number") {
+    const r = Math.round(v);
+    return Number.isFinite(v) && r > 0 && Number.isSafeInteger(r) && Math.abs(v - r) < 1e-6 ? String(r) : v;
+  }
+  if (v && typeof v === "object") {
+    const o = v as any;
+    if ("result" in o) return phoneCell(o.result);
+    if (Array.isArray(o.richText)) return o.richText.map((t: any) => t?.text ?? "").join("");
+    if (typeof o.text === "string" || typeof o.text === "number") return phoneCell(o.text);
+  }
+  return v;
 }
 export function egyptPhone(value: string) {
   const digits = value.replace(/[ ()-]/g, "");
@@ -327,12 +349,7 @@ export async function parseColdFile(
         fail(i, "Name must be text between 1 and 160 characters");
         continue;
       }
-      // Excel turns 01012345678 into the number 1012345678; take whole
-      // numbers as their digits and let egyptPhone() put the country back.
-      const raw =
-        typeof p === "number" && Number.isSafeInteger(p) && p > 0
-          ? String(p)
-          : p;
+      const raw = phoneCell(p);
       if (typeof raw !== "string") {
         fail(
           i,
@@ -356,7 +373,7 @@ export async function parseColdFile(
       } catch {
         fail(
           i,
-          "Use an Egyptian mobile (01…, 1… or 201…) or an international number (+country code).",
+          "Not a phone number. Use the number with its country code (e.g. +971 50…, 966 5…, 01…).",
         );
       }
     }
