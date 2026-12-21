@@ -67,6 +67,23 @@ test("Egyptian mobiles import without +20: 01…, 1… and 201…", async () => 
   );
 });
 
+test("phones pasted with hidden characters or without + are accepted", async () => {
+  const r = await parseColdFile(
+    {
+      buffer: Buffer.from(
+        "name,phone\nNbsp,01223480146\u00A0\nMarks,\u200E01020520617\u200F\nQuote,'01152289667\nDots,0102.255.3600\nUAE,971557171077\nKSA,966552680386\nZeros,00971501234567\nTab,\t01094713006\nWord,call me\n",
+      ),
+      originalname: "pasted.csv",
+    },
+    mapping,
+  );
+  assert.deepEqual(
+    r.rows.map((x) => x.phone),
+    ["+201223480146", "+201020520617", "+201152289667", "+201022553600", "+971557171077", "+966552680386", "+971501234567", "+201094713006"],
+  );
+  assert.deepEqual(r.errors.map((e) => e.row), [10]);
+});
+
 test("CSV and XLSX honor the chosen column mapping in any order, preserve phone text, reject formulas/numbers/oversized/too-narrow sheets", async () => {
   const parsed = await parseColdFile(
     { buffer: Buffer.from("\uFEFF" + data), originalname: "data.csv" },
