@@ -549,6 +549,31 @@ test("uploaded photos are company-visible; contracts are client-private, signatu
   h.state.principal = other;
   await h.get("office/media/" + photo.id, 403);
 });
+test("office media respects a company storage override", async () => {
+  h.state.principal = owner;
+  const mediaId = randomUUID();
+  await h.db.query(
+    "INSERT INTO tenant.office_media(id,company_id,created_by,kind,mime,storage_key,size_bytes) VALUES($1,$2,$3,'photo','image/png',$4,$5)",
+    [mediaId, owner.companyId, owner.id, `test/office-quota/${mediaId}`, 104857600],
+  );
+  const upload = (status) => h.api()
+    .post("/api/v1/office/media")
+    .set("Origin", h.origin)
+    .set("Cookie", "__Host-mujez_session=" + "a".repeat(64))
+    .field("requestId", randomUUID())
+    .field("kind", "photo")
+    .attach("file", Buffer.from("89504e470d0a1a0a", "hex"), { filename: "photo.png" })
+    .expect(status);
+  await upload(409);
+  await h.db.query(
+    "INSERT INTO platform.limit_overrides(company_id,resource,limit_value,expires_at,reason) VALUES($1,'storage',1,now()+interval '1 year','Office quota test')",
+    [owner.companyId],
+  );
+  await upload(201);
+  await h.db.query("DELETE FROM tenant.office_media WHERE company_id=$1 AND id=$2", [owner.companyId, mediaId]);
+  await h.db.query("DELETE FROM platform.limit_overrides WHERE company_id=$1 AND resource='storage'", [owner.companyId]);
+});
+
 test("office global search returns company stock but never another sales client, and failing sweeps are isolated and retry without partial notices", async () => {
   const c = await createClient({ name: "Search private client" }),
     p = await createProperty({ title: "Search office stock" });
