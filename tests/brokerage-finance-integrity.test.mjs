@@ -286,6 +286,10 @@ test("brokerage reports and overview count approved contracts, open deals and de
   const overview = (await h.get("company-overview")).body;
   assert.equal(overview.metrics.pipeline.saleCount, 1); // the EOI
   assert.equal(overview.metrics.pipeline.saleValueMinor, "500000000");
+  assert.equal(overview.metrics.pipeline.eoiCount, 1);
+  assert.equal(overview.metrics.pipeline.eoiValueMinor, "500000000");
+  assert.equal(overview.metrics.pipeline.reservedCount, 0);
+  assert.equal(overview.metrics.pipeline.reservedValueMinor, "0");
   assert.equal(overview.metrics.paidCommissionMtd, "75000");
 });
 
