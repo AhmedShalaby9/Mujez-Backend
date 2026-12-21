@@ -114,6 +114,29 @@ async function readColdBook(file: ColdFile | undefined): Promise<ColdSheet[]> {
  * Egyptian mobiles written without +20: 1012345678 (the leading 0 lost) and
  * 201012345678 (the country code without +). Anything else is left as typed.
  */
+/**
+ * A phone cell as typed or pasted: drop what is not a digit or a leading +
+ * (spaces, no-break spaces, direction marks, dots, apostrophes), read Arabic
+ * digits, turn a leading 00 into +, then add the country: Egyptian mobiles
+ * get +20 and any other 11–15 digit number gets its missing +.
+ */
+export function cleanPhone(value: string) {
+  const ascii = value.replace(/[٠-٩۰-۹]/g, (c) =>
+    String(
+      "٠١٢٣٤٥٦٧٨٩".includes(c)
+        ? "٠١٢٣٤٥٦٧٨٩".indexOf(c)
+        : "۰۱۲۳۴۵۶۷۸۹".indexOf(c),
+    ),
+  );
+  const plus = /^[^0-9+]*\+/.test(ascii);
+  let digits = ascii.replace(/[^0-9]/g, "");
+  if (!plus && digits.startsWith("00")) return "+" + digits.slice(2);
+  if (plus) return "+" + digits;
+  const eg = egyptPhone(digits);
+  if (eg !== digits) return eg;
+  if (/^[1-9][0-9]{10,14}$/.test(digits)) return "+" + digits;
+  return digits;
+}
 export function egyptPhone(value: string) {
   const digits = value.replace(/[ ()-]/g, "");
   if (/^1[0125][0-9]{8}$/.test(digits)) return "+20" + digits;
@@ -318,19 +341,9 @@ export async function parseColdFile(
         continue;
       }
       try {
-        const phone = normalizePhone(
-          egyptPhone(
-            raw
-              .trim()
-              .replace(/[٠-٩۰-۹]/g, (c) =>
-                String(
-                  "٠١٢٣٤٥٦٧٨٩".includes(c)
-                    ? "٠١٢٣٤٥٦٧٨٩".indexOf(c)
-                    : "۰۱۲۳۴۵۶۷۸۹".indexOf(c),
-                ),
-              ),
-          ),
-        );
+        // Letters mean it is not a number (a note or a name in the wrong column).
+        if (/\p{L}/u.test(raw)) throw new Error("not a phone");
+        const phone = normalizePhone(cleanPhone(raw));
         if (seen.has(phone)) {
           duplicate++;
           continue;
