@@ -123,6 +123,37 @@ test("a staff member edits their name, phone, birth date and gender, kept in ste
   assert.equal(cleared.birthDate, null);
   assert.equal(cleared.gender, null);
 });
+test("the profile shows work info set by the admin: team, reports to, employee ID and joined", async () => {
+  h.state.principal = me;
+  const before = (await h.get("me/profile")).body;
+  assert.equal(before.team, null);
+  assert.match(before.joinedAt, /^\d{4}-\d{2}-\d{2}$/);
+  const team = (
+    await h.db.query(
+      "INSERT INTO tenant.teams(company_id,name,lead_user_id) VALUES($1,'Alpha',$2) RETURNING id",
+      [me.companyId, colleague.id],
+    )
+  ).rows[0].id;
+  await h.db.query("UPDATE tenant.users SET team_id=$3 WHERE company_id=$1 AND id=$2", [me.companyId, me.id, team]);
+  await h.db.query(
+    "UPDATE tenant.hr_employees SET joining_date='2024-03-01' WHERE company_id=$1 AND user_id=$2",
+    [me.companyId, me.id],
+  );
+  const p = (await h.get("me/profile")).body;
+  assert.equal(p.team, "Alpha");
+  assert.equal(p.reportsTo, "Colleague");
+  const hr = (await h.db.query("SELECT employee_code FROM tenant.hr_employees WHERE company_id=$1 AND user_id=$2", [me.companyId, me.id])).rows[0];
+  if (hr) {
+    assert.equal(p.employeeCode, hr.employee_code);
+    assert.equal(p.joinedAt, "2024-03-01");
+  }
+  // The team leader does not report to themselves.
+  h.state.principal = colleague;
+  await h.db.query("UPDATE tenant.users SET team_id=$3 WHERE company_id=$1 AND id=$2", [me.companyId, colleague.id, team]);
+  assert.equal((await h.get("me/profile")).body.reportsTo, null);
+  await h.db.query("UPDATE tenant.users SET team_id=NULL WHERE company_id=$1 AND id=ANY($2)", [me.companyId, [me.id, colleague.id]]);
+});
+
 test("the login email changes only with the current password and must be free", async () => {
   h.state.principal = me;
   const body = { name: "Profiled Person", email: "New.Me@Profile.test" };
