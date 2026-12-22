@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import request from "supertest";
 import { tenantHarness } from "./tenant-harness.mjs";
+import { r2Storage } from "../dist/infrastructure/storage/r2.storage.js";
 
 let h, owner, other, property, mediaId, strayId, link;
 const png = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
@@ -85,6 +86,27 @@ test("a share link is stable and shows only photos and description", async () =>
     .expect(200);
   assert.equal(photo.headers["cross-origin-resource-policy"], "cross-origin");
   assert.deepEqual(photo.body, png);
+});
+
+test("a shared photo kept in file storage is served from there", async () => {
+  await h.db.query(
+    "UPDATE tenant.office_media SET bytes=NULL,storage_key='office/k1' WHERE id=$1",
+    [mediaId],
+  );
+  const get = r2Storage.get;
+  r2Storage.get = async (key) => (key === "office/k1" ? png : null);
+  try {
+    const photo = await request(h.app.getHttpServer())
+      .get(`${link}/photos/${mediaId}`)
+      .expect(200);
+    assert.deepEqual(photo.body, png);
+  } finally {
+    r2Storage.get = get;
+    await h.db.query(
+      "UPDATE tenant.office_media SET bytes=$2,storage_key=NULL WHERE id=$1",
+      [mediaId, png],
+    );
+  }
 });
 
 test("a link reaches nothing else and closes with the property", async () => {
