@@ -49,8 +49,14 @@ export class ProfileService {
   private async row(c: PoolClient, p: Principal) {
     const r = (
       await c.query(
-        `SELECT u.name,u.email,u.phone,u.birth_date::text AS "birthDate",u.gender,a.updated_at AS "avatarUpdatedAt"
+        `SELECT u.name,u.email,u.phone,u.birth_date::text AS "birthDate",u.gender,a.updated_at AS "avatarUpdatedAt",
+                t.name AS team,coalesce(m.name,CASE WHEN t.lead_user_id<>u.id THEN tl.name END) AS "reportsTo",
+                e.employee_code AS "employeeCode",coalesce(e.joining_date,(u.created_at AT TIME ZONE 'Africa/Cairo')::date)::text AS "joinedAt"
          FROM tenant.users u LEFT JOIN tenant.user_avatars a ON a.company_id=u.company_id AND a.user_id=u.id
+         LEFT JOIN tenant.teams t ON t.company_id=u.company_id AND t.id=u.team_id
+         LEFT JOIN tenant.users tl ON tl.company_id=t.company_id AND tl.id=t.lead_user_id AND tl.deleted_at IS NULL
+         LEFT JOIN LATERAL (SELECT * FROM tenant.hr_employees x WHERE x.company_id=u.company_id AND x.user_id=u.id ORDER BY x.status='offboarded',x.created_at DESC LIMIT 1) e ON true
+         LEFT JOIN tenant.hr_employees m ON m.company_id=e.company_id AND m.id=e.manager_id
          WHERE u.company_id=$1 AND u.id=$2 AND u.deleted_at IS NULL`,
         [p.companyId, p.id],
       )
@@ -67,6 +73,11 @@ export class ProfileService {
         ? new Date(r.avatarUpdatedAt).toISOString()
         : null,
       canEdit: p.pool === "company_user" && !p.workspace,
+      // Work info, set by the company admin (read-only here).
+      team: (r.team as string | null) ?? null,
+      reportsTo: (r.reportsTo as string | null) ?? null,
+      employeeCode: (r.employeeCode as string | null) ?? null,
+      joinedAt: (r.joinedAt as string | null) ?? null,
     };
   }
 

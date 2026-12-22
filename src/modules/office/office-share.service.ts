@@ -4,6 +4,7 @@ import { DatabaseService } from "../../infrastructure/database/database.service.
 import { recordTenantEvent } from "../../infrastructure/outbox/domain-events.js";
 import type { Principal } from "../../common/auth/access.js";
 import { OfficeService } from "./office.service.js";
+import { r2Storage } from "../../infrastructure/storage/r2.storage.js";
 
 const UUID = "[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}";
 /** "<company id>.<secret>": the company selects the tenant, the secret the property. */
@@ -94,12 +95,17 @@ export class OfficeShareService {
     return this.db.tenant(property.companyId, async (c) => {
       const r = (
         await c.query(
-          "SELECT mime,bytes FROM tenant.office_media WHERE company_id=$1 AND id=$2 AND kind='photo'",
+          "SELECT mime,bytes,storage_key FROM tenant.office_media WHERE company_id=$1 AND id=$2 AND kind='photo'",
           [property.companyId, mediaId],
         )
       ).rows[0];
       if (!r) throw new NotFoundException();
-      return { mime: r.mime as string, bytes: Buffer.from(r.bytes) };
+      // Photos uploaded to file storage keep no bytes in the row.
+      const bytes = r.storage_key
+        ? await r2Storage.get(r.storage_key as string)
+        : r.bytes && Buffer.from(r.bytes);
+      if (!bytes) throw new NotFoundException();
+      return { mime: r.mime as string, bytes };
     });
   }
 }
