@@ -203,3 +203,55 @@ test("the developer's claim posts automatically once Finance is configured and a
   ).rows[0].n;
   assert.equal(count, 2);
 });
+
+test("migration 131 re-states a claim whose deal was edited after contract, and leaves the rest alone", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const edited = await approvedDeal("+201000000090", 500);
+  const kept = await approvedDeal("+201000000091", 500);
+  assert.ok(edited.developerClaimObligationId && kept.developerClaimObligationId);
+  // What production has: the unit value changed after the claim was booked.
+  await h.db.query(
+    "UPDATE tenant.brokerage_deals SET unit_value_minor=2950900000 WHERE company_id=$1 AND id=$2",
+    [owner.companyId, edited.id],
+  );
+  const claim = async (id) =>
+    (
+      await h.db.query(
+        `SELECT o.net_minor::text AS net,o.tax_minor::text AS tax,o.total_minor::text AS total,o.code,
+           (SELECT json_object_agg(a.system_key,l.debit_minor+l.credit_minor) FROM tenant.fin_journal_lines l JOIN tenant.fin_accounts a ON a.company_id=l.company_id AND a.id=l.account_id WHERE l.company_id=o.company_id AND l.journal_id=o.journal_id) AS lines
+         FROM tenant.fin_obligations o WHERE o.company_id=$1 AND o.id=$2`,
+        [owner.companyId, id],
+      )
+    ).rows[0];
+  const before = await claim(edited.developerClaimObligationId),
+    keptBefore = await claim(kept.developerClaimObligationId);
+  assert.equal(before.net, "25000000");
+  const sql = await readFile(
+    new URL("../database/migrations/131_recalc_developer_claims.sql", import.meta.url),
+    "utf8",
+  );
+  await h.db.exec("BEGIN;\n" + sql + "\nCOMMIT;");
+  const after = await claim(edited.developerClaimObligationId);
+  // 29,509,000 EGP at 5% = 1,475,450 EGP; VAT stays at the claim's own rate.
+  assert.equal(after.net, "147545000");
+  assert.equal(after.total, String(147545000n + BigInt(after.tax)));
+  assert.equal(after.code, before.code);
+  assert.equal(String(after.lines.developer_ar), after.total);
+  assert.equal(String(after.lines.commission_revenue), after.net);
+  assert.deepEqual(await claim(kept.developerClaimObligationId), keptBefore);
+  const ev = (
+    await h.db.query(
+      "SELECT details FROM tenant.fin_events WHERE company_id=$1 AND entity_id=$2 AND kind='obligation.recalculated'",
+      [owner.companyId, edited.developerClaimObligationId],
+    )
+  ).rows;
+  assert.equal(ev.length, 1);
+  assert.equal(ev[0].details.oldNetMinor, "25000000");
+  // Posted lines are locked again afterwards, and a second run changes nothing.
+  await assert.rejects(
+    h.db.query("UPDATE tenant.fin_journal_lines SET memo='x' WHERE company_id=$1", [owner.companyId]),
+    /immutable/,
+  );
+  await h.db.exec("BEGIN;\n" + sql + "\nCOMMIT;");
+  assert.deepEqual(await claim(edited.developerClaimObligationId), after);
+});
