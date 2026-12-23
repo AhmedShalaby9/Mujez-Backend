@@ -275,3 +275,32 @@ test("moving someone changes what their leaders see at once", async () => {
   // The manager has nothing linked any more, so keeps the earlier access.
   assert.equal((await profile("manager")).scope, "company");
 });
+
+test("filtering by a person brings everyone under them; picking yourself stays yours", async () => {
+  const keyOf = (map, id) => Object.keys(map).find((k) => map[k] === id);
+  const by = async (path, key) => {
+    const q = path === "deals" ? "agentId=" : "ownerIds=";
+    const url = (path === "deals" ? "brokerage/deals" : path) + "?limit=100&" + q + ids[key];
+    const items = (await h.get(url)).body.items;
+    if (path === "cold-calls") return items.map((x) => x.name).sort();
+    return items.map((x) => keyOf(path === "deals" ? deals : leads, x.id)).filter(Boolean).sort();
+  };
+  h.state.principal = owner;
+  // The test above moved people around: put North back together.
+  await h.post("team/hierarchy/" + ids.agent, { teamId: team.id });
+  await h.post("team/hierarchy/" + ids.manager, { managedTeamIds: [team.id] });
+  for (const path of ["leads", "cold-calls", "deals"]) {
+    assert.deepEqual(await by(path, "agent"), ["agent"], path);
+    assert.deepEqual(await by(path, "lead"), ["agent", "lead"], path);
+    assert.deepEqual(await by(path, "manager"), ["agent", "lead", "manager"], path);
+    assert.deepEqual(await by(path, "director"), ["agent", "lead", "manager"], path);
+    assert.deepEqual(await by(path, "loneLead"), ["outsider"], path);
+    assert.deepEqual(await by(path, "head"), ["agent", "lead", "manager", "outsider"], path);
+  }
+  // A Team Leader's own "Mine" filter is still only theirs.
+  await as("lead");
+  for (const path of ["leads", "cold-calls", "deals"])
+    assert.deepEqual(await by(path, "lead"), ["lead"], path);
+  // A leader filtering by a member they can see still gets that member only.
+  assert.deepEqual(await by("leads", "agent"), ["agent"]);
+});
