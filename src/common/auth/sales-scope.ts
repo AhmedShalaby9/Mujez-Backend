@@ -3,7 +3,7 @@ import type { PoolClient } from "pg";
 /** Anyone who sits at or above these ranks is never "below" a leader. */
 const ABOVE_MANAGER = ["head_of_sales", "sales_director", "sales_admin"];
 
-const holds = (user: string, param: string) =>
+export const holds = (user: string, param: string) =>
   `EXISTS(SELECT 1 FROM tenant.roles r WHERE r.company_id=${user}.company_id AND r.key=ANY(${param}::text[]) AND (r.id=${user}.role_id OR EXISTS(SELECT 1 FROM tenant.user_additional_roles a WHERE a.company_id=${user}.company_id AND a.user_id=${user}.id AND a.role_id=r.id)))`;
 
 export interface SalesScope {

@@ -41,6 +41,7 @@ import type {
   DeveloperArchive,
 } from "./brokerage-deals.dto.js";
 import { UNIT_TYPES, FINISHING_TYPES } from "../leads/leads.dto.js";
+import { reachOwnerWhere } from "../../../common/auth/team-filter.js";
 
 /** Pipeline statuses that mean the contact was lost: no deal from these. */
 const LOST_PIPELINE = [
@@ -601,10 +602,7 @@ export class BrokerageDealsService {
         args.push(p.id);
         where.push(`d.agent_id=$${args.length}`);
       }
-      if (q.agentId) {
-        args.push(q.agentId);
-        where.push(`d.agent_id=$${args.length}`);
-      }
+      if (q.agentId) where.push(reachOwnerWhere(args, [q.agentId], "d.agent_id", p.id));
       if (q.leadId) {
         args.push(q.leadId);
         where.push(`d.lead_id=$${args.length}`);

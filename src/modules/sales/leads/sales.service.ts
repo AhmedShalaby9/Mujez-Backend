@@ -1,5 +1,6 @@
 import {
   teamOwnerWhere,
+  reachOwnerWhere,
   filterTeams,
 } from "../../../common/auth/team-filter.js";
 import {
@@ -214,7 +215,7 @@ function filters(p: Principal, q: SalesQuery, board = false) {
     args.push(values);
     where.push(`${column}=ANY($${args.length}::${cast}[])`);
   };
-  any("l.owner_user_id", q.ownerIds, "uuid");
+  if (q.ownerIds?.length) where.push(reachOwnerWhere(args, q.ownerIds, "l.owner_user_id", p.id));
   any("l.brokerage_status", q.leadStatuses);
   any("l.source", q.sources);
   any("l.project_id", q.projectIds, "uuid");
