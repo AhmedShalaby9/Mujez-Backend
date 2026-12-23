@@ -9,6 +9,18 @@ import { ApiErrorFilter } from "./api-error.filter.js";
 
 import { OperationalMetrics } from "../../modules/platform/health/system-health.js";
 
+/** The public business card page posts its "Request a call" form to itself. */
+function sameOriginCardForm(req: Request) {
+  if (req.method !== "POST" || !/^\/c\/[a-z0-9-]+\/request$/.test(req.path)) return false;
+  const origin = req.headers.origin;
+  if (!origin) return false;
+  try {
+    return new URL(origin).host === req.headers.host;
+  } catch {
+    return false;
+  }
+}
+
 export function configureApp(app: INestApplication, env: Environment): void {
   const server = app.getHttpAdapter().getInstance();
   server.disable("x-powered-by");
@@ -51,7 +63,8 @@ export function configureApp(app: INestApplication, env: Environment): void {
   app.use((req: Request, res: Response, next: NextFunction) => {
     if (
       !["GET", "HEAD", "OPTIONS"].includes(req.method) &&
-      !env.CORS_ORIGINS.split(",").includes(req.headers.origin ?? "")
+      !env.CORS_ORIGINS.split(",").includes(req.headers.origin ?? "") &&
+      !sameOriginCardForm(req)
     ) {
       res.status(403).json({
         code: "origin_denied",

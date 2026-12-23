@@ -326,6 +326,8 @@ export class LeadInput extends SalesRequest {
     "walk_in",
     "social",
     "other",
+    "business_card",
+    "qr_scan",
   ])
   @ApiProperty({ type: String })
   declare source: string;
