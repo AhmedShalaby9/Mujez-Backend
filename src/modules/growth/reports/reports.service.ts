@@ -55,6 +55,8 @@ const SOURCES = [
   "walk_in",
   "social",
   "other",
+  "business_card",
+  "qr_scan",
 ];
 @Injectable()
 export class CompanyReportsService {
