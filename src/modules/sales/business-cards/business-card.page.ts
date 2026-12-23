@@ -60,7 +60,7 @@ export function cardPage(
   const t = text(ar);
   const company = ar ? card.company.ar : card.company.en;
   const title = ar ? card.title.ar : card.title.en;
-  const at = `${base}/c/${card.slug}`;
+  const at = esc(`${base}/c/${card.slug}`);
   const meta = (k: string, v: string) => `<meta property="${k}" content="${esc(v)}">`;
   const acts = [
     card.phone ? `<a href="${at}/call">${t.call}</a>` : "",
