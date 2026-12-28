@@ -10,7 +10,7 @@ import {
 import { CompanyAccessService } from "./modules/identity/company-access/company-access.service.js";
 import { Global, Module } from "@nestjs/common";
 import { APP_GUARD } from "@nestjs/core";
-import { ThrottlerGuard, ThrottlerModule } from "@nestjs/throttler";
+import { ThrottlerModule } from "@nestjs/throttler";
 import { ENV, parseEnvironment } from "./config/env.js";
 import { DatabaseModule } from "./infrastructure/database/database.module.js";
 import { CacheModule } from "./infrastructure/cache/cache.module.js";
@@ -61,9 +61,8 @@ class EnvironmentModule {}
     ProfileService,
     ApiQuotaService,
     CompanyAccessService,
-    { provide: APP_GUARD, useClass: ThrottlerGuard },
-    { provide: APP_GUARD, useClass: TokenThrottlerGuard },
     { provide: APP_GUARD, useClass: AccessGuard },
+    { provide: APP_GUARD, useClass: TokenThrottlerGuard },
   ],
 })
 export class AppModule {}
