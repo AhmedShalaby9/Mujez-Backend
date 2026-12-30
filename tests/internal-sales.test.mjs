@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { readFile, readdir } from "node:fs/promises";
 import { PGlite } from "@electric-sql/pglite";
 import { InternalSalesService } from "../dist/modules/platform/internal-sales/internal-sales.service.js";
+import { SalesTasksService } from "../dist/modules/platform/internal-sales/sales-tasks.service.js";
 
 const db = new PGlite();
 const transact = async (work) => {
@@ -17,9 +18,9 @@ const transact = async (work) => {
     throw e;
   }
 };
-let service, root, rep, other, billing;
+let tasks, service, root, rep, other, billing;
 const as = (id, perms) => ({ id, permissions: perms });
-const SALES = ["sales.leads", "sales.pipeline", "sales.calendar"];
+const SALES = ["sales.leads", "sales.pipeline", "sales.calendar", "sales.tasks"];
 const boss = () => as(root, [...SALES, "sales.all"]);
 const me = () => as(rep, SALES);
 const them = () => as(other, SALES);
@@ -39,6 +40,7 @@ before(async () => {
   other = await add("other@test.example", "internal_sales");
   billing = await add("billing@test.example", "billing_admin");
   service = new InternalSalesService({ platform: (w) => transact(w) });
+  tasks = new SalesTasksService({ platform: (w) => transact(w) });
 });
 after(() => db.close());
 
@@ -207,4 +209,48 @@ test("feedback: comments and calls with an outcome, stage moves and assignments 
   await assert.rejects(() => service.feedback(me(), l.id, { kind: "comment", note: "hi" }), /not found/);
   const list = await service.list(boss(), { search: "Talk to me" });
   assert.equal(list.items[0].lastComment, "Asked to call after 5pm");
+});
+
+test("tasks: role has sales.tasks, buckets, own-scope assignment, lead link, done/cancel and lead timeline", async () => {
+  const perms = (await db.query("SELECT permissions FROM platform.roles WHERE key='internal_sales'")).rows[0].permissions;
+  assert.ok(perms.includes("sales.tasks"));
+  const l = await service.create(me(), { fullName: "Task lead", phone: "+201666666666" });
+  const opts = await tasks.options(me());
+  assert.equal(opts.canAssign, false);
+  assert.deepEqual(opts.assignees.map((u) => u.id), [rep]);
+  const today = opts.today;
+  const t = await tasks.create(me(), { title: "Send the proposal", leadId: l.id, priority: "high" });
+  assert.equal(t.assignee.id, rep);
+  assert.equal(t.dueDate, today);
+  assert.equal(t.group, "today");
+  assert.equal(t.lead.name, "Task lead");
+  assert.match(t.reference, /^ST-\d{4}$/);
+  await assert.rejects(() => tasks.create(me(), { title: "x", assigneeId: other }), /only assign tasks to yourself/);
+  // A teammate without sales.all can't see it; the boss can, and can give it to them.
+  await assert.rejects(() => tasks.detail(them(), t.id), /not found/);
+  const late = await tasks.create(boss(), { title: "Old one", assigneeId: other, dueDate: "2020-01-01" });
+  assert.equal(late.group, "overdue");
+  assert.equal(late.overdue, true);
+  const mine = await tasks.list(me(), {});
+  assert.deepEqual(mine.items.map((x) => x.id), [t.id]);
+  const everyone = await tasks.list(boss(), { status: "open" });
+  assert.ok(everyone.summary.overdue >= 1 && everyone.summary.today >= 1);
+  assert.equal((await tasks.list(boss(), { group: "overdue" })).items[0].id, late.id);
+  // Lead detail shows its open tasks.
+  assert.deepEqual((await service.detail(me(), l.id)).tasks.map((x) => x.id), [t.id]);
+  const done = await tasks.status(me(), t.id, { version: t.version, action: "complete" });
+  assert.equal(done.status, "done");
+  assert.equal(done.completedBy.id, rep);
+  await assert.rejects(() => tasks.update(me(), t.id, { version: done.version, title: "y" }), /Reopen/);
+  const back = await tasks.status(me(), t.id, { version: done.version, action: "reopen" });
+  await assert.rejects(() => tasks.status(me(), t.id, { version: back.version, action: "cancel", reason: "no" }), /10\+/);
+  const edited = await tasks.update(me(), t.id, { version: back.version, title: "Send the new proposal", dueDate: "2099-01-01" });
+  assert.equal(edited.group, "later");
+  const cancelled = await tasks.status(me(), t.id, { version: edited.version, action: "cancel", reason: "Client asked to wait" });
+  assert.equal(cancelled.cancelReason, "Client asked to wait");
+  const d = await tasks.detail(me(), t.id);
+  assert.deepEqual(d.history.map((h) => h.kind), ["cancelled", "updated", "reopened", "completed", "created"]);
+  const timeline = (await service.detail(me(), l.id)).timeline.filter((e) => e.kind === "task");
+  assert.deepEqual(timeline.map((e) => e.details.action), ["cancelled", "completed", "created"]);
+  await assert.rejects(() => tasks.update(me(), t.id, { version: 1, title: "z" }), /changed/);
 });

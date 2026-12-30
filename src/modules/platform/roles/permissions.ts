@@ -104,6 +104,11 @@ export const PERMISSIONS = [
     labelAr: "المبيعات الداخلية: التقويم",
   },
   {
+    key: "sales.tasks",
+    labelEn: "Internal sales: tasks",
+    labelAr: "المبيعات الداخلية: المهام",
+  },
+  {
     key: "sales.all",
     labelEn: "Internal sales: every lead and the whole team",
     labelAr: "المبيعات الداخلية: كل العملاء وكل الفريق",

@@ -27,7 +27,7 @@ export interface Seller {
   id: string;
   permissions: string[];
 }
-const SALES_PERMISSIONS = ["sales.leads", "sales.pipeline", "sales.calendar"];
+const SALES_PERMISSIONS = ["sales.leads", "sales.pipeline", "sales.calendar", "sales.tasks"];
 const all = (s: Seller) => s.permissions.includes("sales.all");
 const may = (s: Seller, p: string) => s.permissions.includes(p);
 const iso = (v: unknown) => (v ? new Date(v as string).toISOString() : null);
@@ -204,6 +204,7 @@ export class InternalSalesService {
         leads: may(s, "sales.leads"),
         pipeline: may(s, "sales.pipeline"),
         calendar: may(s, "sales.calendar"),
+        tasks: may(s, "sales.tasks"),
       },
     }));
   }
@@ -270,7 +271,15 @@ export class InternalSalesService {
           [id],
         )
       ).rows.map(timelineRow);
-      return { ...lead(row), activities, timeline };
+      const tasks = (
+        await c.query(
+          `SELECT t.id,t.reference,t.title,t.due_date::text AS due,t.priority,t.status,u.name AS assignee
+           FROM platform.sales_tasks t LEFT JOIN platform.users u ON u.id=t.assignee_user_id
+           WHERE t.lead_id=$1 AND t.status='open' ORDER BY t.due_date,t.created_at LIMIT 20`,
+          [id],
+        )
+      ).rows.map((t) => ({ id: t.id, reference: t.reference, title: t.title, dueDate: t.due, priority: t.priority, status: t.status, assignee: t.assignee }));
+      return { ...lead(row), activities, timeline, tasks };
     });
   }
 
