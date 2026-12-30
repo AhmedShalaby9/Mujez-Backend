@@ -277,6 +277,23 @@ test("a cold call whose phone already has a lead goes on that lead", async () =>
     )
   ).rows[0].id;
   h.state.principal = agent;
+  // The picker says so before saving.
+  const listed = (await h.get("brokerage/deals/options")).body.leads.find(
+    (x) => x.id === cc.id,
+  );
+  assert.deepEqual(listed.existingLead, { id: existing, name: "Same" });
+  // A lead the user can't see is not named; saving makes a new one then.
+  const hidden = await coldCall();
+  await h.db.query(
+    'INSERT INTO tenant.leads(company_id,public_id,name,phone,segment,want,source,owner_user_id,brokerage_status) VALUES($1,\'L-HIDDEN\',\'{"en":"Hidden","ar":"Hidden"}\',$2,\'res\',\'{"en":"x","ar":"x"}\',\'manual\',$3,\'potential\')',
+    [owner.companyId, hidden.phone, other],
+  );
+  assert.equal(
+    (await h.get("brokerage/deals/options")).body.leads.find(
+      (x) => x.id === hidden.id,
+    ).existingLead,
+    null,
+  );
   const created = (
     await h.post(
       "brokerage/deals",

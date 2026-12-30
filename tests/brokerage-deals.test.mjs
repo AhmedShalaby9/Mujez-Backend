@@ -801,6 +801,19 @@ test("approving a contract needs the developer's commission, set only by the own
       .suggestedDeveloperCommissionBps,
     250,
   );
+  // So does the new-deal form, per developer, for approvers only.
+  const offered = (await h.get("brokerage/deals/options")).body.developers.find(
+    (d) => d.id === developer.id,
+  );
+  assert.equal(offered.suggestedCommissionBps, 250);
+  assert.equal(offered.suggestedCommissionSource, "last_deal");
+  h.state.principal = agent;
+  assert.ok(
+    (await h.get("brokerage/deals/options")).body.developers.every(
+      (d) => d.suggestedCommissionBps === undefined,
+    ),
+  );
+  h.state.principal = owner;
   await h.post(`brokerage/deals/${another.id}/decision`, {
     requestId: randomUUID(),
     version: 0,
