@@ -1,3 +1,4 @@
+import { InternalSalesService } from "../platform/internal-sales/internal-sales.service.js";
 import {
   Injectable,
   Inject,
@@ -116,6 +117,14 @@ export class PublicSiteService {
           ],
         )
       ).rows[0];
+      // Every website enquiry also lands in the internal sales pool.
+      await InternalSalesService.fromDemoRequest(c, {
+        id: row.id,
+        fullName: b.fullName,
+        companyName: b.companyName,
+        email: b.email,
+        phone,
+      });
       await recordPlatformEvent(c, {
         actorId: null,
         action: "demo_request.created",

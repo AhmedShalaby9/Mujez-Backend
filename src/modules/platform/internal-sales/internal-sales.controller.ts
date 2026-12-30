@@ -1,0 +1,110 @@
+import {
+  Body,
+  Controller,
+  Get,
+  Param,
+  ParseUUIDPipe,
+  Post,
+  Query,
+  Req,
+} from "@nestjs/common";
+import { RequireAccess } from "../../../common/auth/access.js";
+import type { AuthRequest } from "../../../common/auth/access.guard.js";
+import { InternalSalesService, type Seller } from "./internal-sales.service.js";
+import {
+  ActivityChange,
+  ActivityInput,
+  CalendarRange,
+  LeadChange,
+  LeadImport,
+  LeadInput,
+  Version,
+} from "./internal-sales.dto.js";
+
+const seller = (req: AuthRequest): Seller => ({
+  id: req.principal.id,
+  permissions: req.principal.permissions,
+});
+
+/** Mujez's own sales team (platform users with sales.* permissions). */
+@Controller("admin/api/v1/internal-sales")
+export class InternalSalesController {
+  constructor(private readonly service: InternalSalesService) {}
+  @RequireAccess(["platform"], "sales.leads|sales.pipeline|sales.calendar")
+  @Get("options")
+  options(@Req() req: AuthRequest) {
+    return this.service.options(seller(req));
+  }
+  @RequireAccess(["platform"], "sales.leads|sales.pipeline|sales.calendar")
+  @Get("leads")
+  list(
+    @Req() req: AuthRequest,
+    @Query("search") search?: string,
+    @Query("stage") stage?: string,
+    @Query("ownerId") ownerId?: string,
+    @Query("source") source?: string,
+    @Query("page") page?: string,
+    @Query("limit") limit?: string,
+  ) {
+    return this.service.list(seller(req), {
+      search,
+      stage,
+      ownerId: ownerId === "none" || /^[0-9a-f-]{36}$/i.test(ownerId ?? "") ? ownerId : undefined,
+      source,
+      page: Number(page),
+      limit: Number(limit),
+    });
+  }
+  @RequireAccess(["platform"], "sales.leads")
+  @Post("leads")
+  create(@Req() req: AuthRequest, @Body() input: LeadInput) {
+    return this.service.create(seller(req), input);
+  }
+  @RequireAccess(["platform"], "sales.leads")
+  @Post("leads/import")
+  import(@Req() req: AuthRequest, @Body() input: LeadImport) {
+    return this.service.import(seller(req), input);
+  }
+  @RequireAccess(["platform"], "sales.leads|sales.pipeline|sales.calendar")
+  @Get("leads/:id")
+  detail(@Req() req: AuthRequest, @Param("id", ParseUUIDPipe) id: string) {
+    return this.service.detail(seller(req), id);
+  }
+  @RequireAccess(["platform"], "sales.leads|sales.pipeline")
+  @Post("leads/:id")
+  update(
+    @Req() req: AuthRequest,
+    @Param("id", ParseUUIDPipe) id: string,
+    @Body() input: LeadChange,
+  ) {
+    return this.service.update(seller(req), id, input);
+  }
+  @RequireAccess(["platform"], "sales.leads")
+  @Post("leads/:id/archive")
+  archive(
+    @Req() req: AuthRequest,
+    @Param("id", ParseUUIDPipe) id: string,
+    @Body() input: Version,
+  ) {
+    return this.service.archive(seller(req), id, input);
+  }
+  @RequireAccess(["platform"], "sales.calendar")
+  @Get("calendar")
+  calendar(@Req() req: AuthRequest, @Query() q: CalendarRange) {
+    return this.service.calendar(seller(req), q);
+  }
+  @RequireAccess(["platform"], "sales.calendar")
+  @Post("activities")
+  addActivity(@Req() req: AuthRequest, @Body() input: ActivityInput) {
+    return this.service.addActivity(seller(req), input);
+  }
+  @RequireAccess(["platform"], "sales.calendar")
+  @Post("activities/:id")
+  changeActivity(
+    @Req() req: AuthRequest,
+    @Param("id", ParseUUIDPipe) id: string,
+    @Body() input: ActivityChange,
+  ) {
+    return this.service.changeActivity(seller(req), id, input);
+  }
+}

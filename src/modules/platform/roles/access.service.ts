@@ -44,7 +44,9 @@ export class PlatformAccessService {
                 ? 3
                 : p.key.startsWith("ws.")
                   ? 4
-                  : 5;
+                  : p.key.startsWith("sales.")
+                    ? 6
+                    : 5;
         return {
           ...p,
           group: [
@@ -54,13 +56,14 @@ export class PlatformAccessService {
             "operations",
             "workspace",
             "administration",
+            "internal_sales",
           ][group],
           order: group,
         };
       }),
       roles: (
         await c.query(
-          `SELECT r.*,count(u.id)::int AS members FROM platform.roles r LEFT JOIN platform.users u ON u.role_id=r.id WHERE r.archived_at IS NULL GROUP BY r.id ORDER BY CASE r.key WHEN 'super_admin' THEN 0 WHEN 'platform_admin' THEN 1 WHEN 'support_admin' THEN 2 WHEN 'billing_admin' THEN 3 ELSE 4 END,r.key`,
+          `SELECT r.*,count(u.id)::int AS members FROM platform.roles r LEFT JOIN platform.users u ON u.role_id=r.id WHERE r.archived_at IS NULL GROUP BY r.id ORDER BY CASE r.key WHEN 'super_admin' THEN 0 WHEN 'platform_admin' THEN 1 WHEN 'support_admin' THEN 2 WHEN 'billing_admin' THEN 3 WHEN 'internal_sales' THEN 4 ELSE 5 END,r.key`,
         )
       ).rows.map((r) => ({
         key: r.key,
