@@ -2,7 +2,7 @@ import { BadRequestException, ConflictException, ForbiddenException, Injectable,
 import type { PoolClient } from "pg";
 import { DatabaseService } from "../../../infrastructure/database/database.service.js";
 import { recordPlatformEvent } from "../../../infrastructure/outbox/domain-events.js";
-import type { Seller } from "./internal-sales.service.js";
+import { notifySales, type Seller } from "./internal-sales.service.js";
 import { TASK_GROUPS, type SalesTaskInput, type SalesTaskQuery, type SalesTaskStatus, type SalesTaskUpdate } from "./sales-tasks.dto.js";
 
 const all = (s: Seller) => s.permissions.includes("sales.all");
@@ -206,6 +206,7 @@ export class SalesTasksService {
         )
       ).rows[0];
       await this.log(c, s, r, "created");
+      await notifySales(c, [who], s.id, "sales.task.assigned", `New task for you: ${b.title} · due ${b.dueDate ?? "today"}`, "/admin/sales-tasks");
       return this.one(c, r.id);
     });
   }
@@ -226,7 +227,10 @@ export class SalesTasksService {
         [id, b.title, b.description ?? null, lead !== undefined, lead?.id ?? null, who !== undefined, who ?? null, b.dueDate ?? null, b.priority ?? null],
       );
       await this.log(c, s, { id, lead_id: lead === undefined ? old.lead_id : (lead?.id ?? null), title: b.title }, "updated");
-      return this.one(c, id);
+      const t = await this.one(c, id);
+      if (who && who !== old.assignee_user_id)
+        await notifySales(c, [who], s.id, "sales.task.assigned", `New task for you: ${b.title} · due ${t.dueDate}`, "/admin/sales-tasks");
+      return t;
     });
   }
 

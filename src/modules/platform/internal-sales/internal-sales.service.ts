@@ -65,6 +65,7 @@ function lead(r: any) {
     campaign: r.campaign,
     stage: r.stage,
     lostReason: r.lost_reason,
+    otherNeed: r.other_need ?? null,
     lastComment: r.last_comment ?? null,
     lastCommentAt: iso(r.last_comment_at),
     notes: r.notes,
@@ -96,6 +97,39 @@ function activity(r: any) {
     status: r.cancelled_at ? "cancelled" : r.done_at ? "done" : "open",
     version: r.version,
   };
+}
+
+/**
+ * A sales-team notification (pushed to their phones by the push worker).
+ * Skips the person who acted and anyone no longer active on the sales team.
+ */
+export async function notifySales(
+  c: PoolClient,
+  users: (string | null | undefined)[],
+  actor: string | null,
+  kind: string,
+  title: string,
+  route: string,
+  eventId?: string,
+) {
+  const ids = [...new Set(users.filter((u): u is string => !!u && u !== actor))];
+  if (!ids.length) return;
+  await c.query(
+    `INSERT INTO platform.sales_notifications(user_id,event_id,kind,title,route)
+     SELECT u.id,COALESCE($5::uuid,gen_random_uuid()),$2,left($3,300),$4 FROM platform.users u JOIN platform.roles r ON r.id=u.role_id
+     WHERE u.id=ANY($1::uuid[]) AND u.status='active' AND r.archived_at IS NULL AND r.permissions && $6::text[]
+     ON CONFLICT DO NOTHING`,
+    [ids, kind, title, route, eventId ?? null, SALES_PERMISSIONS],
+  );
+}
+const leadRoute = (id: string) => `/admin/sales-leads?leadId=${id}`;
+const STAGE_EN: Record<string, string> = {
+  new: "New", contacted: "Contacted", callback: "Callback", no_answer: "No answer", online_meeting: "Online meeting",
+  offline_meeting: "Offline meeting", proposal: "Proposal", won: "Won", lost: "Lost", not_interested: "Not interested",
+  needs_other_system: "Needs another system", low_budget: "Low budget",
+};
+async function actorName(c: PoolClient, id: string) {
+  return ((await c.query("SELECT name FROM platform.users WHERE id=$1", [id])).rows[0]?.name as string | undefined) ?? "Someone";
 }
 
 /** One line on a lead's timeline; actor null = the system (e.g. a website request). */
@@ -299,12 +333,13 @@ export class InternalSalesService {
       const owner = b.ownerId === undefined ? (all(s) ? null : s.id) : await this.owner(c, s, b.ownerId);
       const r = (
         await c.query(
-          `INSERT INTO platform.sales_leads(full_name,company_name,phone,email,city,company_type,team_size,source,campaign,stage,notes,owner_user_id,created_by)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING id`,
-          [b.fullName, b.companyName ?? null, phone, email, b.city ?? null, b.companyType ?? null, b.teamSize ?? null, b.source ?? "manual", b.campaign ?? null, b.stage ?? "new", b.notes ?? null, owner, s.id],
+          `INSERT INTO platform.sales_leads(full_name,company_name,phone,email,city,company_type,team_size,source,campaign,stage,notes,owner_user_id,created_by,other_need)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id`,
+          [b.fullName, b.companyName ?? null, phone, email, b.city ?? null, b.companyType ?? null, b.teamSize ?? null, b.source ?? "manual", b.campaign ?? null, b.stage ?? "new", b.notes ?? null, owner, s.id, b.otherNeed ?? null],
         )
       ).rows[0];
       await logEvent(c, r.id, s.id, "created", null, { source: b.source ?? "manual", campaign: b.campaign ?? null });
+      await notifySales(c, [owner], s.id, "sales.lead.assigned", `New lead for you: ${b.fullName}${b.companyName ? " · " + b.companyName : ""} · by ${await actorName(c, s.id)}`, leadRoute(r.id));
       await this.event(c, s, "sales_lead.created", "sales_lead", r.id, { stage: b.stage ?? "new", source: b.source ?? "manual", ownerId: owner });
       return lead((await c.query(`${LEAD} WHERE l.id=$1`, [r.id])).rows[0]);
     });
@@ -344,10 +379,13 @@ export class InternalSalesService {
       if (b.source !== undefined) put("source", b.source);
       if (b.campaign !== undefined) put("campaign", b.campaign);
       if (b.notes !== undefined) put("notes", b.notes);
+      if (b.otherNeed !== undefined) put("other_need", b.otherNeed);
       if (b.ownerId !== undefined) put("owner_user_id", await this.owner(c, s, b.ownerId));
       if (b.stage !== undefined && b.stage !== old.stage) {
         if (b.stage === "lost" && !(b.lostReason ?? old.lost_reason))
           throw new BadRequestException("Say why this lead was lost");
+        if (b.stage === "needs_other_system" && !(b.otherNeed === undefined ? old.other_need : b.otherNeed))
+          throw new BadRequestException("Say what system they need");
         put("stage", b.stage);
         set.push("stage_changed_at=now()");
       }
@@ -356,8 +394,20 @@ export class InternalSalesService {
       else if (b.lostReason !== undefined) put("lost_reason", b.lostReason);
       if (!set.length) return this.detailIn(c, id);
       await c.query(`UPDATE platform.sales_leads SET ${set.join(",")},version=version+1,updated_at=now() WHERE id=$1`, args);
-      if (b.stage !== undefined && b.stage !== old.stage)
-        await logEvent(c, id, s.id, "stage", b.stage === "lost" ? (b.lostReason ?? old.lost_reason) : null, { from: old.stage, to: b.stage });
+      if (b.stage !== undefined && b.stage !== old.stage) {
+        await logEvent(
+          c, id, s.id, "stage",
+          b.stage === "lost" ? (b.lostReason ?? old.lost_reason) : b.stage === "needs_other_system" ? (b.otherNeed ?? old.other_need) : null,
+          { from: old.stage, to: b.stage },
+        );
+        // The owner hears when someone else moves their lead.
+        if (b.ownerId === undefined || (b.ownerId ?? null) === old.owner_user_id)
+          await notifySales(c, [old.owner_user_id], s.id, "sales.lead.stage_changed",
+            `${b.fullName ?? old.full_name} is now ${STAGE_EN[b.stage] ?? b.stage} · by ${await actorName(c, s.id)}`, leadRoute(id));
+      }
+      if (b.ownerId && b.ownerId !== old.owner_user_id)
+        await notifySales(c, [b.ownerId], s.id, "sales.lead.assigned",
+          `New lead for you: ${b.fullName ?? old.full_name}${(b.companyName ?? old.company_name) ? " · " + (b.companyName ?? old.company_name) : ""} · by ${await actorName(c, s.id)}`, leadRoute(id));
       if (b.ownerId !== undefined && (b.ownerId ?? null) !== old.owner_user_id)
         await logEvent(c, id, s.id, "assign", null, {
           to: b.ownerId ?? null,
@@ -454,6 +504,9 @@ export class InternalSalesService {
         created++;
       }
       await this.event(c, s, "sales_lead.imported", "sales_lead", s.id, { created, skipped: skipped.length, campaign: b.campaign ?? null });
+      if (created)
+        await notifySales(c, [owner], s.id, "sales.lead.assigned",
+          `${created} new ${created === 1 ? "lead" : "leads"} for you${b.campaign ? " · " + b.campaign : ""} · by ${await actorName(c, s.id)}`, "/admin/sales-leads");
       return { created, skipped };
     });
   }
@@ -461,8 +514,9 @@ export class InternalSalesService {
   /** Log what happened (comment, call + outcome, WhatsApp, meeting). Anyone who can open the lead. */
   async feedback(s: Seller, id: string, b: FeedbackInput) {
     return this.db.platform(async (c) => {
-      await this.find(c, s, id, true);
+      const l = await this.find(c, s, id, true);
       if (b.outcome && b.kind !== "call") throw new BadRequestException("Only a call has an outcome");
+      await notifySales(c, [l.owner_user_id], s.id, "sales.lead.commented", `${await actorName(c, s.id)} commented on ${l.full_name}: ${b.note.slice(0, 120)}`, leadRoute(id));
       await logEvent(c, id, s.id, b.kind, b.note, b.outcome ? { outcome: b.outcome } : {});
       await c.query("UPDATE platform.sales_leads SET updated_at=now() WHERE id=$1", [id]);
       await this.event(c, s, "sales_lead.feedback", "sales_lead", id, { kind: b.kind, outcome: b.outcome ?? null });
@@ -499,6 +553,9 @@ export class InternalSalesService {
           [l.id, b.kind, b.title, b.startsAt, b.durationMinutes ?? 30, b.notes ?? null, owner, s.id],
         )
       ).rows[0];
+      await notifySales(c, [owner], s.id, "sales.activity.booked",
+        `${await actorName(c, s.id)} booked a ${b.kind.replace("_", "-")} for you with ${l.full_name} · ${new Date(b.startsAt).toLocaleString("en-GB", { timeZone: "Africa/Cairo", dateStyle: "medium", timeStyle: "short" })}`,
+        "/admin/sales-calendar");
       // Booking a demo moves an early lead to Online meeting; an unassigned lead goes to whoever booked it.
       if (b.kind === "demo" && ["new", "contacted", "callback", "no_answer"].includes(l.stage))
         await c.query("UPDATE platform.sales_leads SET stage='online_meeting',stage_changed_at=now(),version=version+1,updated_at=now() WHERE id=$1", [l.id]);
@@ -562,6 +619,12 @@ export class InternalSalesService {
       )
     ).rows[0].id as string;
     await logEvent(c, id, null, "created", null, { source: "website", demoRequestId: r.id });
+    const leads = (
+      await c.query(
+        "SELECT u.id FROM platform.users u JOIN platform.roles ro ON ro.id=u.role_id WHERE u.status='active' AND ro.archived_at IS NULL AND 'sales.all'=ANY(ro.permissions)",
+      )
+    ).rows.map((x) => x.id as string);
+    await notifySales(c, leads, null, "sales.lead.website", `New demo request: ${r.fullName}${r.companyName ? " · " + r.companyName : ""}`, leadRoute(id));
     return id;
   }
 }

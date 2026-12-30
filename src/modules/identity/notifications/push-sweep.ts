@@ -44,6 +44,86 @@ const HEADINGS: Record<string, [string, string]> = {
   "push.test": ["Mujez", "موجز"],
 };
 
+/** Mujez's own sales team (platform.sales_notifications); all of them go to the phone. */
+const SALES_HEADINGS: Record<string, [string, string]> = {
+  "sales.lead.assigned": ["New lead", "عميل جديد"],
+  "sales.lead.website": ["New demo request", "طلب ديمو جديد"],
+  "sales.lead.stage_changed": ["Lead stage changed", "تغيرت مرحلة العميل"],
+  "sales.lead.commented": ["New comment", "تعليق جديد"],
+  "sales.task.assigned": ["New task", "مهمة جديدة"],
+  "sales.activity.booked": ["New booking", "موعد جديد"],
+  "sales.activity.soon": ["Starting soon", "قرّب الموعد"],
+  "push.test": ["Mujez", "موجز"],
+};
+
+/** Reminds the owner 15 minutes before a call, meeting or demo, once per start time. */
+export async function queueSalesReminders(db: DatabaseService) {
+  return db.platform(async (c) => {
+    const r = await c.query(
+      `INSERT INTO platform.sales_notifications(user_id,event_id,kind,title,route)
+       SELECT a.owner_user_id,md5(a.id::text||a.starts_at::text)::uuid,'sales.activity.soon',
+         left(initcap(replace(a.kind,'_','-'))||' with '||l.full_name||' at '||to_char(a.starts_at AT TIME ZONE 'Africa/Cairo','HH24:MI')||' · '||a.title,300),
+         '/admin/sales-calendar'
+       FROM platform.sales_activities a JOIN platform.sales_leads l ON l.id=a.lead_id
+       JOIN platform.users u ON u.id=a.owner_user_id AND u.status='active'
+       WHERE a.done_at IS NULL AND a.cancelled_at IS NULL AND a.starts_at>now() AND a.starts_at<=now()+interval '15 minutes'
+       ON CONFLICT DO NOTHING`,
+    );
+    return r.rowCount ?? 0;
+  });
+}
+
+/** Sends the sales team's queued notifications. Without Firebase the queue is cleared. */
+export async function runSalesPushSweep(db: DatabaseService, fcm: FcmClient | null) {
+  let sent = 0,
+    removed = 0;
+  const work = await db.platform(async (c) => {
+    const rows = (
+      await c.query(
+        `UPDATE platform.sales_notifications n SET pushed_at=now()
+         WHERE n.id IN (SELECT id FROM platform.sales_notifications WHERE pushed_at IS NULL ORDER BY created_at LIMIT 200 FOR UPDATE SKIP LOCKED)
+         RETURNING n.id,n.user_id,n.kind,n.title,n.route,n.created_at>now()-make_interval(mins=>$1) AS fresh`,
+        [MAX_AGE_MINUTES],
+      )
+    ).rows as Array<{ id: string; user_id: string; kind: string; title: string; route: string; fresh: boolean }>;
+    const wanted = rows.filter((r) => r.fresh);
+    if (!fcm || !wanted.length) return [];
+    const devices = (
+      await c.query("SELECT user_id,token,lang FROM platform.sales_push_devices WHERE user_id=ANY($1::uuid[])", [
+        [...new Set(wanted.map((r) => r.user_id))],
+      ])
+    ).rows as Array<{ user_id: string; token: string; lang: string }>;
+    return wanted.flatMap((n) =>
+      devices
+        .filter((d) => d.user_id === n.user_id)
+        .map((d) => {
+          const [en, ar] = SALES_HEADINGS[n.kind] ?? ["Mujez", "موجز"];
+          const message: PushMessage = {
+            title: d.lang === "ar" ? ar : en,
+            body: n.title,
+            data: { notificationId: n.id, kind: n.kind, route: n.route },
+          };
+          return { token: d.token, message };
+        }),
+    );
+  });
+  const invalid: string[] = [];
+  for (const w of work) {
+    try {
+      const r = await fcm!.send(w.token, w.message);
+      if (r === "sent") sent++;
+      else if (r === "invalid_token") invalid.push(w.token);
+    } catch {
+      // Not retried, as for company pushes.
+    }
+  }
+  if (invalid.length)
+    removed = await db.platform(
+      async (c) => (await c.query("DELETE FROM platform.sales_push_devices WHERE token=ANY($1::text[])", [invalid])).rowCount ?? 0,
+    );
+  return { sent, removed };
+}
+
 /** Older than this, a queued notification is not pushed any more. */
 const MAX_AGE_MINUTES = 60;
 
