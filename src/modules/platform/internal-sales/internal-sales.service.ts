@@ -431,9 +431,9 @@ export class InternalSalesService {
           [l.id, b.kind, b.title, b.startsAt, b.durationMinutes ?? 30, b.notes ?? null, owner, s.id],
         )
       ).rows[0];
-      // Booking a demo moves an early lead forward; an unassigned lead goes to whoever booked it.
-      if (b.kind === "demo" && ["new", "contacted"].includes(l.stage))
-        await c.query("UPDATE platform.sales_leads SET stage='demo_scheduled',stage_changed_at=now(),version=version+1,updated_at=now() WHERE id=$1", [l.id]);
+      // Booking a demo moves an early lead to Online meeting; an unassigned lead goes to whoever booked it.
+      if (b.kind === "demo" && ["new", "contacted", "callback", "no_answer"].includes(l.stage))
+        await c.query("UPDATE platform.sales_leads SET stage='online_meeting',stage_changed_at=now(),version=version+1,updated_at=now() WHERE id=$1", [l.id]);
       if (!l.owner_user_id)
         await c.query("UPDATE platform.sales_leads SET owner_user_id=$2,version=version+1,updated_at=now() WHERE id=$1", [l.id, owner]);
       await this.event(c, s, "sales_activity.created", "sales_activity", r.id, { leadId: l.id, kind: b.kind, startsAt: b.startsAt });

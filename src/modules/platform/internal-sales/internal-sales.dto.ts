@@ -21,11 +21,16 @@ import {
 export const STAGES = [
   "new",
   "contacted",
-  "demo_scheduled",
-  "demo_done",
+  "callback",
+  "no_answer",
+  "online_meeting",
+  "offline_meeting",
   "proposal",
   "won",
   "lost",
+  "not_interested",
+  "needs_other_system",
+  "low_budget",
 ] as const;
 export const SOURCES = [
   "campaign",

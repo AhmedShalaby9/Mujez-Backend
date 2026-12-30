@@ -97,7 +97,11 @@ test("moving through the pipeline: lost needs a reason, pipeline-only members ca
   await assert.rejects(() => service.update(me(), l.id, { version: lost.version, stage: "proposal" }), /changed/);
   const mover = as(rep, ["sales.pipeline"]);
   await assert.rejects(() => service.update(mover, l.id, { version: back.version, fullName: "Renamed" }), /between stages/);
-  const won = await service.update(mover, l.id, { version: back.version, stage: "won" });
+  // The closed-out outcomes are their own stages and need no written reason.
+  const busy = await service.update(me(), l.id, { version: back.version, stage: "low_budget" });
+  assert.equal(busy.stage, "low_budget");
+  await assert.rejects(() => service.update(me(), l.id, { version: busy.version, stage: "demo_done" }), /check constraint|violates/);
+  const won = await service.update(mover, l.id, { version: busy.version, stage: "won" });
   assert.equal(won.stage, "won");
   const board = await service.list(me(), { stage: "won" });
   assert.equal(board.items.length, 1);
@@ -136,7 +140,7 @@ test("calendar: booking a demo moves the lead, claims a pool lead, and each rep 
   const a = await service.addActivity(me(), { leadId: pool.id, kind: "demo", title: "Product demo", startsAt: start });
   assert.equal(a.status, "open");
   const l = await service.detail(me(), pool.id);
-  assert.equal(l.stage, "demo_scheduled");
+  assert.equal(l.stage, "online_meeting");
   assert.equal(l.ownerId, rep);
   assert.equal(l.nextActivityAt, start);
   assert.equal(l.activities.length, 1);
