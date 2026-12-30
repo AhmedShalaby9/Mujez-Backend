@@ -68,7 +68,7 @@ before(async () => {
 after(() => db.close());
 test("list returns real members and sessions with no password hashes or invitation digests", async () => {
   const roles = await service.roles();
-  assert.equal(roles.permissions.length, 17);
+  assert.equal(roles.permissions.length, 22);
   assert.equal(roles.roles.find((r) => r.key === "super_admin").members, 1);
   const u = await service.users();
   assert.equal(u.total, 2);
