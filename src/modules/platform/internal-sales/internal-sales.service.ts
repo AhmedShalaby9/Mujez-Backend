@@ -15,6 +15,7 @@ import {
   STAGES,
   type ActivityChange,
   type ActivityInput,
+  type FeedbackInput,
   type CalendarRange,
   type LeadChange,
   type LeadImport,
@@ -44,7 +45,10 @@ export function salesPhone(value: string) {
   return s;
 }
 
+const FEEDBACK = "('comment','call','whatsapp','meeting')";
 const LEAD = `SELECT l.*,u.name AS owner_name,
+  (SELECT e.note FROM platform.sales_lead_events e WHERE e.lead_id=l.id AND e.kind IN ${FEEDBACK} ORDER BY e.created_at DESC LIMIT 1) AS last_comment,
+  (SELECT max(e.created_at) FROM platform.sales_lead_events e WHERE e.lead_id=l.id AND e.kind IN ${FEEDBACK}) AS last_comment_at,
   (SELECT min(a.starts_at) FROM platform.sales_activities a WHERE a.lead_id=l.id AND a.done_at IS NULL AND a.cancelled_at IS NULL AND a.starts_at>=now()) AS next_activity_at
   FROM platform.sales_leads l LEFT JOIN platform.users u ON u.id=l.owner_user_id`;
 function lead(r: any) {
@@ -61,6 +65,8 @@ function lead(r: any) {
     campaign: r.campaign,
     stage: r.stage,
     lostReason: r.lost_reason,
+    lastComment: r.last_comment ?? null,
+    lastCommentAt: iso(r.last_comment_at),
     notes: r.notes,
     ownerId: r.owner_user_id,
     ownerName: r.owner_name ?? null,
@@ -89,6 +95,32 @@ function activity(r: any) {
     ownerName: r.owner_name ?? null,
     status: r.cancelled_at ? "cancelled" : r.done_at ? "done" : "open",
     version: r.version,
+  };
+}
+
+/** One line on a lead's timeline; actor null = the system (e.g. a website request). */
+async function logEvent(
+  c: PoolClient,
+  leadId: string,
+  actor: string | null,
+  kind: string,
+  note: string | null = null,
+  details: Record<string, unknown> = {},
+) {
+  await c.query(
+    "INSERT INTO platform.sales_lead_events(lead_id,kind,note,details,actor_user_id) VALUES ($1,$2,$3,$4,$5)",
+    [leadId, kind, note, JSON.stringify(details), actor],
+  );
+}
+function timelineRow(r: any) {
+  return {
+    id: r.id,
+    kind: r.kind,
+    note: r.note,
+    details: r.details ?? {},
+    actorId: r.actor_user_id,
+    actor: r.actor_name ?? null,
+    at: iso(r.created_at),
   };
 }
 
@@ -232,7 +264,13 @@ export class InternalSalesService {
       await this.find(c, s, id);
       const row = (await c.query(`${LEAD} WHERE l.id=$1`, [id])).rows[0];
       const activities = (await c.query(`${ACTIVITY} WHERE a.lead_id=$1 ORDER BY a.starts_at DESC`, [id])).rows.map(activity);
-      return { ...lead(row), activities };
+      const timeline = (
+        await c.query(
+          "SELECT e.*,u.name AS actor_name FROM platform.sales_lead_events e LEFT JOIN platform.users u ON u.id=e.actor_user_id WHERE e.lead_id=$1 ORDER BY e.created_at DESC,e.id LIMIT 200",
+          [id],
+        )
+      ).rows.map(timelineRow);
+      return { ...lead(row), activities, timeline };
     });
   }
 
@@ -257,6 +295,7 @@ export class InternalSalesService {
           [b.fullName, b.companyName ?? null, phone, email, b.city ?? null, b.companyType ?? null, b.teamSize ?? null, b.source ?? "manual", b.campaign ?? null, b.stage ?? "new", b.notes ?? null, owner, s.id],
         )
       ).rows[0];
+      await logEvent(c, r.id, s.id, "created", null, { source: b.source ?? "manual", campaign: b.campaign ?? null });
       await this.event(c, s, "sales_lead.created", "sales_lead", r.id, { stage: b.stage ?? "new", source: b.source ?? "manual", ownerId: owner });
       return lead((await c.query(`${LEAD} WHERE l.id=$1`, [r.id])).rows[0]);
     });
@@ -308,6 +347,13 @@ export class InternalSalesService {
       else if (b.lostReason !== undefined) put("lost_reason", b.lostReason);
       if (!set.length) return this.detailIn(c, id);
       await c.query(`UPDATE platform.sales_leads SET ${set.join(",")},version=version+1,updated_at=now() WHERE id=$1`, args);
+      if (b.stage !== undefined && b.stage !== old.stage)
+        await logEvent(c, id, s.id, "stage", b.stage === "lost" ? (b.lostReason ?? old.lost_reason) : null, { from: old.stage, to: b.stage });
+      if (b.ownerId !== undefined && (b.ownerId ?? null) !== old.owner_user_id)
+        await logEvent(c, id, s.id, "assign", null, {
+          to: b.ownerId ?? null,
+          toName: b.ownerId ? ((await c.query("SELECT name FROM platform.users WHERE id=$1", [b.ownerId])).rows[0]?.name ?? null) : null,
+        });
       await this.event(
         c,
         s,
@@ -377,9 +423,9 @@ export class InternalSalesService {
         keys.forEach((k) => seen.add(k));
         const type = text(row.companyType, 20);
         const size = Number(row.teamSize);
-        await c.query(
+        const added = await c.query(
           `INSERT INTO platform.sales_leads(full_name,company_name,phone,email,city,company_type,team_size,source,campaign,notes,owner_user_id,created_by)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`,
           [
             name,
             text(row.companyName ?? row.company, 160),
@@ -395,11 +441,24 @@ export class InternalSalesService {
             s.id,
           ],
         );
+        await logEvent(c, added.rows[0].id, s.id, "created", null, { source: b.source ?? "campaign", campaign: text(row.campaign, 120) ?? b.campaign ?? null, imported: true });
         created++;
       }
       await this.event(c, s, "sales_lead.imported", "sales_lead", s.id, { created, skipped: skipped.length, campaign: b.campaign ?? null });
       return { created, skipped };
     });
+  }
+
+  /** Log what happened (comment, call + outcome, WhatsApp, meeting). Anyone who can open the lead. */
+  async feedback(s: Seller, id: string, b: FeedbackInput) {
+    return this.db.platform(async (c) => {
+      await this.find(c, s, id, true);
+      if (b.outcome && b.kind !== "call") throw new BadRequestException("Only a call has an outcome");
+      await logEvent(c, id, s.id, b.kind, b.note, b.outcome ? { outcome: b.outcome } : {});
+      await c.query("UPDATE platform.sales_leads SET updated_at=now() WHERE id=$1", [id]);
+      await this.event(c, s, "sales_lead.feedback", "sales_lead", id, { kind: b.kind, outcome: b.outcome ?? null });
+      return { ok: true };
+    }).then(() => this.detail(s, id));
   }
 
   async calendar(s: Seller, q: CalendarRange) {
@@ -436,6 +495,7 @@ export class InternalSalesService {
         await c.query("UPDATE platform.sales_leads SET stage='online_meeting',stage_changed_at=now(),version=version+1,updated_at=now() WHERE id=$1", [l.id]);
       if (!l.owner_user_id)
         await c.query("UPDATE platform.sales_leads SET owner_user_id=$2,version=version+1,updated_at=now() WHERE id=$1", [l.id, owner]);
+      await logEvent(c, l.id, s.id, "scheduled", b.title, { kind: b.kind, startsAt: b.startsAt, activityId: r.id });
       await this.event(c, s, "sales_activity.created", "sales_activity", r.id, { leadId: l.id, kind: b.kind, startsAt: b.startsAt });
       return activity((await c.query(`${ACTIVITY} WHERE a.id=$1`, [r.id])).rows[0]);
     });
@@ -482,12 +542,17 @@ export class InternalSalesService {
     const existing = (
       await c.query("SELECT id FROM platform.sales_leads WHERE archived_at IS NULL AND (phone=$1 OR email=$2) LIMIT 1", [phone, email])
     ).rows[0];
-    if (existing) return existing.id as string;
-    return (
+    if (existing) {
+      await logEvent(c, existing.id, null, "comment", "Asked for a demo again on the website.", { demoRequestId: r.id });
+      return existing.id as string;
+    }
+    const id = (
       await c.query(
         `INSERT INTO platform.sales_leads(full_name,company_name,phone,email,source,demo_request_id) VALUES ($1,$2,$3,$4,'website',$5) RETURNING id`,
         [r.fullName.slice(0, 120), r.companyName.slice(0, 160), phone, email, r.id],
       )
     ).rows[0].id as string;
+    await logEvent(c, id, null, "created", null, { source: "website", demoRequestId: r.id });
+    return id;
   }
 }

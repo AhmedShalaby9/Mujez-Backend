@@ -185,3 +185,26 @@ test("archiving hides the lead and cancels its open activities", async () => {
   const open = (await db.query("SELECT count(*)::int n FROM platform.sales_activities WHERE lead_id=$1 AND cancelled_at IS NULL", [l.id])).rows[0].n;
   assert.equal(open, 0);
 });
+
+test("feedback: comments and calls with an outcome, stage moves and assignments all land on the timeline", async () => {
+  const l = await service.create(me(), { fullName: "Talk to me", phone: "+201555555555" });
+  let d = await service.feedback(me(), l.id, { kind: "call", note: "Asked to call after 5pm", outcome: "call_back" });
+  assert.equal(d.lastComment, "Asked to call after 5pm");
+  await assert.rejects(() => service.feedback(me(), l.id, { kind: "comment", note: "x", outcome: "busy" }), /Only a call/);
+  const moved = await service.update(me(), l.id, { version: d.version, stage: "callback" });
+  await service.update(boss(), l.id, { version: moved.version, ownerId: other });
+  d = await service.detail(boss(), l.id);
+  assert.deepEqual(
+    d.timeline.map((e) => e.kind),
+    ["assign", "stage", "call", "created"],
+  );
+  const call = d.timeline.find((e) => e.kind === "call");
+  assert.equal(call.details.outcome, "call_back");
+  assert.equal(call.actor, "rep@test.example");
+  assert.deepEqual(d.timeline.find((e) => e.kind === "stage").details, { from: "new", to: "callback" });
+  assert.equal(d.timeline.find((e) => e.kind === "assign").details.toName, "other@test.example");
+  // The rep no longer owns it, so they can't add feedback to a teammate's lead.
+  await assert.rejects(() => service.feedback(me(), l.id, { kind: "comment", note: "hi" }), /not found/);
+  const list = await service.list(boss(), { search: "Talk to me" });
+  assert.equal(list.items[0].lastComment, "Asked to call after 5pm");
+});

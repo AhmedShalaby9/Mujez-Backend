@@ -15,6 +15,7 @@ import {
   ActivityChange,
   ActivityInput,
   CalendarRange,
+  FeedbackInput,
   LeadChange,
   LeadImport,
   LeadInput,
@@ -78,6 +79,15 @@ export class InternalSalesController {
     @Body() input: LeadChange,
   ) {
     return this.service.update(seller(req), id, input);
+  }
+  @RequireAccess(["platform"], "sales.leads|sales.pipeline")
+  @Post("leads/:id/feedback")
+  feedback(
+    @Req() req: AuthRequest,
+    @Param("id", ParseUUIDPipe) id: string,
+    @Body() input: FeedbackInput,
+  ) {
+    return this.service.feedback(seller(req), id, input);
   }
   @RequireAccess(["platform"], "sales.leads")
   @Post("leads/:id/archive")

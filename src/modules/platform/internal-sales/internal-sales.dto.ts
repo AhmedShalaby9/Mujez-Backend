@@ -88,6 +88,24 @@ export class LeadImport {
   @ApiPropertyOptional() @IsOptional() @ValidateIf((_, v) => v !== null) @IsUUID() ownerId?: string | null;
 }
 
+export const FEEDBACK_KINDS = ["comment", "call", "whatsapp", "meeting"] as const;
+export const CALL_OUTCOMES = [
+  "answered",
+  "no_answer",
+  "busy",
+  "switched_off",
+  "wrong_number",
+  "call_back",
+  "interested",
+  "not_interested",
+] as const;
+/** What happened on a lead: a comment, or a call / WhatsApp / meeting with what was said. */
+export class FeedbackInput {
+  @ApiProperty() @IsIn(FEEDBACK_KINDS) declare kind: string;
+  @ApiProperty() @Transform(trim) @IsString() @Length(1, 2000) declare note: string;
+  @ApiPropertyOptional() @IsOptional() @IsIn(CALL_OUTCOMES) outcome?: string;
+}
+
 export class ActivityInput {
   @ApiProperty() @IsUUID() declare leadId: string;
   @ApiProperty() @IsIn(ACTIVITY_KINDS) declare kind: string;
