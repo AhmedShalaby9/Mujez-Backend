@@ -34,6 +34,7 @@ import { PlatformBillingModule } from "./modules/platform/billing/billing.module
 import { PlatformFeaturesModule } from "./modules/platform/features/features.module.js";
 import { PlatformIntegrationsModule } from "./modules/platform/integrations/integrations.module.js";
 import { PlatformSupportModule } from "./modules/platform/support/support.module.js";
+import { PlatformInternalSalesModule } from "./modules/platform/internal-sales/internal-sales.module.js";
 import { PlatformAnnouncementsModule } from "./modules/platform/announcements/announcements.module.js";
 import { PlatformRolesModule } from "./modules/platform/roles/roles.module.js";
 import { PlatformSettingsModule } from "./modules/platform/settings/settings.module.js";
@@ -77,6 +78,7 @@ export const DOMAIN_MODULES = [
   PlatformFeaturesModule,
   PlatformIntegrationsModule,
   PlatformSupportModule,
+  PlatformInternalSalesModule,
   PlatformAnnouncementsModule,
   PlatformRolesModule,
   PlatformSettingsModule,

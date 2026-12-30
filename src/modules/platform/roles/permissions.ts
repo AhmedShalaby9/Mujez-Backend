@@ -89,6 +89,26 @@ export const PERMISSIONS = [
     labelAr: "\u0633\u062c\u0644 \u0627\u0644\u062a\u062f\u0642\u064a\u0642",
   },
   {
+    key: "sales.leads",
+    labelEn: "Internal sales: leads",
+    labelAr: "المبيعات الداخلية: العملاء",
+  },
+  {
+    key: "sales.pipeline",
+    labelEn: "Internal sales: pipeline",
+    labelAr: "المبيعات الداخلية: المراحل",
+  },
+  {
+    key: "sales.calendar",
+    labelEn: "Internal sales: calendar",
+    labelAr: "المبيعات الداخلية: التقويم",
+  },
+  {
+    key: "sales.all",
+    labelEn: "Internal sales: every lead and the whole team",
+    labelAr: "المبيعات الداخلية: كل العملاء وكل الفريق",
+  },
+  {
     key: "settings",
     labelEn: "System settings",
     labelAr:
