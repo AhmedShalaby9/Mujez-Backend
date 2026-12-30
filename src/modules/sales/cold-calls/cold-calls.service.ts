@@ -1,5 +1,6 @@
 import {
   teamOwnerWhere,
+  reachOwnerWhere,
   filterTeams,
 } from "../../../common/auth/team-filter.js";
 import { canSee, visibleUsers } from "../../../common/auth/visibility.js";
@@ -919,10 +920,8 @@ export class ColdCallsService {
       }
       if (q.teamId)
         base.push(teamOwnerWhere(args, q.teamId, "cc.owner_user_id"));
-      if (q.ownerIds?.length) {
-        args.push(q.ownerIds);
-        base.push("cc.owner_user_id=ANY($" + args.length + "::uuid[])");
-      }
+      if (q.ownerIds?.length)
+        base.push(reachOwnerWhere(args, q.ownerIds, "cc.owner_user_id", p.id));
       if (q.teamIds?.length)
         base.push(
           "(" +
@@ -1283,7 +1282,7 @@ export class ColdCallsService {
           }[q.followUp as "overdue" | "today" | "due" | "week" | "none"],
         );
       }
-      if (q.ownerIds?.length) add("cc.owner_user_id=ANY(?::uuid[])", q.ownerIds);
+      if (q.ownerIds?.length) where.push(reachOwnerWhere(args, q.ownerIds, "cc.owner_user_id", p.id));
       if (q.leadStatuses?.length) add("cc.pipeline_status=ANY(?::text[])", q.leadStatuses);
       if (q.sources?.length) add("cc.source=ANY(?::text[])", q.sources);
       if (q.projectIds?.length)

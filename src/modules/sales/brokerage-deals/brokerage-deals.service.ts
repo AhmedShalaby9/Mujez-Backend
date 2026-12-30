@@ -41,6 +41,7 @@ import type {
   DeveloperArchive,
 } from "./brokerage-deals.dto.js";
 import { UNIT_TYPES, FINISHING_TYPES } from "../leads/leads.dto.js";
+import { reachOwnerWhere } from "../../../common/auth/team-filter.js";
 
 /** Pipeline statuses that mean the contact was lost: no deal from these. */
 const LOST_PIPELINE = [
@@ -517,12 +518,7 @@ export class BrokerageDealsService {
           [p.companyId, p.scope === "team" ? visibleUsers(p) : null],
         )
       ).rows,
-      developers: (
-        await c.query(
-          "SELECT id,name,version FROM tenant.brokerage_developers WHERE company_id=$1 AND archived_at IS NULL ORDER BY name",
-          [p.companyId],
-        )
-      ).rows,
+      developers: await this.dealDevelopers(c, p),
       projects: (
         await c.query(
           "SELECT id,code,name,brokerage_developer_id AS \"developerId\" FROM tenant.projects WHERE company_id=$1 AND archived_at IS NULL AND brokerage_developer_id IS NOT NULL ORDER BY name->>'en'",
@@ -582,12 +578,84 @@ export class BrokerageDealsService {
         `(cc.name ILIKE $${args.length} OR cc.phone ILIKE $${args.length})`,
       );
     }
-    return (
+    const rows = (
       await c.query(
         `SELECT cc.id,cc.name,cc.phone,cc.owner_user_id AS "ownerId",cc.pipeline_status AS "pipelineStatus" FROM tenant.cold_calls cc WHERE ${where.join(" AND ")} ORDER BY cc.updated_at DESC,cc.id LIMIT 50`,
         args,
       )
-    ).rows.map((x) => ({ ...x, kind: "cold_call" }));
+    ).rows;
+    // The lead saving would put the deal on (see leadFromColdCall): the
+    // oldest active lead with the same phone, when the user can see it.
+    const phone = (v: string) => {
+      try {
+        return normalizePhone(v);
+      } catch {
+        return null;
+      }
+    };
+    const phones = [
+      ...new Set(rows.map((x) => phone(x.phone)).filter(Boolean)),
+    ];
+    const first = new Map<string, any>();
+    if (phones.length)
+      for (const l of (
+        await c.query(
+          "SELECT id,name,phone,owner_user_id FROM tenant.leads WHERE company_id=$1 AND phone=ANY($2::text[]) AND archived_at IS NULL ORDER BY created_at,id",
+          [p.companyId, phones],
+        )
+      ).rows)
+        if (!first.has(l.phone)) first.set(l.phone, l);
+    return rows.map((x) => {
+      const l = first.get(phone(x.phone) ?? "");
+      return {
+        ...x,
+        kind: "cold_call",
+        /** Saving a deal from this cold call goes on this lead, else null. */
+        existingLead:
+          l && canSee(p, l.owner_user_id)
+            ? { id: l.id, name: name(l.name) }
+            : null,
+      };
+    });
+  }
+  /** Deal form developers. Approvers also get the commission to prefill:
+   * the developer's active percentage agreement in Finance, else the rate
+   * last used on a deal with this developer, else null. */
+  private async dealDevelopers(c: PoolClient, p: Principal) {
+    const rows = (
+      await c.query(
+        "SELECT id,name,version FROM tenant.brokerage_developers WHERE company_id=$1 AND archived_at IS NULL ORDER BY name",
+        [p.companyId],
+      )
+    ).rows;
+    if (!canApprove(p) || !rows.length) return rows;
+    const agreed = new Map<string, number>(
+      (
+        await c.query(
+          `SELECT DISTINCT ON (f.reference_id) f.reference_id AS id,a.rate_bps AS bps FROM tenant.fin_agreements a JOIN tenant.fin_parties f ON f.company_id=a.company_id AND f.id=a.developer_id
+           WHERE a.company_id=$1 AND f.kind='developer' AND a.active AND a.mode='percent' AND a.rate_bps>0 ORDER BY f.reference_id`,
+          [p.companyId],
+        )
+      ).rows.map((r) => [r.id, r.bps]),
+    );
+    const last = new Map<string, number>(
+      (
+        await c.query(
+          `SELECT DISTINCT ON (d.developer_id) d.developer_id AS id,d.developer_commission_bps AS bps FROM tenant.brokerage_deals d
+           WHERE d.company_id=$1 AND d.developer_commission_bps IS NOT NULL ORDER BY d.developer_id,d.updated_at DESC`,
+          [p.companyId],
+        )
+      ).rows.map((r) => [r.id, r.bps]),
+    );
+    return rows.map((x) => ({
+      ...x,
+      suggestedCommissionBps: agreed.get(x.id) ?? last.get(x.id) ?? null,
+      suggestedCommissionSource: agreed.has(x.id)
+        ? "agreement"
+        : last.has(x.id)
+          ? "last_deal"
+          : null,
+    }));
   }
   async list(p: Principal, q: DealListQuery) {
     await this.access(p);
@@ -601,10 +669,7 @@ export class BrokerageDealsService {
         args.push(p.id);
         where.push(`d.agent_id=$${args.length}`);
       }
-      if (q.agentId) {
-        args.push(q.agentId);
-        where.push(`d.agent_id=$${args.length}`);
-      }
+      if (q.agentId) where.push(reachOwnerWhere(args, [q.agentId], "d.agent_id", p.id));
       if (q.leadId) {
         args.push(q.leadId);
         where.push(`d.lead_id=$${args.length}`);
