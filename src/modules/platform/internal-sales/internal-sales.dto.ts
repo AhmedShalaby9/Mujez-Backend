@@ -63,6 +63,8 @@ class LeadFields {
   @ApiPropertyOptional() @IsOptional() @IsIn(SOURCES) source?: string;
   @ApiPropertyOptional() @IsOptional() @Transform(trim) @IsString() @Length(1, 120) campaign?: string | null;
   @ApiPropertyOptional() @IsOptional() @Transform(trim) @IsString() @Length(1, 4000) notes?: string | null;
+  /** What they need when it is not a real estate CRM (e.g. "a medical clinic system"). */
+  @ApiPropertyOptional() @IsOptional() @Transform(trim) @IsString() @Length(1, 300) otherNeed?: string | null;
   /** null = unassigned (the shared pool). */
   @ApiPropertyOptional() @IsOptional() @ValidateIf((_, v) => v !== null) @IsUUID() ownerId?: string | null;
 }
