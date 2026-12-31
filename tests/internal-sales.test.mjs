@@ -343,3 +343,14 @@ test("task reminders: from 9:00 Cairo, one 'due today' and one 'overdue' per per
   assert.equal(due.route, "/admin/sales-tasks");
   assert.equal(await run("2099-03-11T07:05:00Z"), 2, "next day: Tomorrow is due, the rest overdue");
 });
+
+test("second number: saved with its name, searchable, cleared together", async () => {
+  const l = await service.create(me(), { fullName: "Two phones", phone: "+201555000111", secondPhone: "01066667777", secondPhoneLabel: "Office" });
+  assert.equal(l.secondPhone, "+201066667777");
+  assert.equal(l.secondPhoneLabel, "Office");
+  assert.equal((await service.list(me(), { search: "1066667777" })).items[0].id, l.id);
+  await assert.rejects(() => service.update(me(), l.id, { version: l.version, secondPhone: "12" }), /country code/);
+  const off = await service.update(me(), l.id, { version: l.version, secondPhone: null });
+  assert.equal(off.secondPhone, null);
+  assert.equal(off.secondPhoneLabel, null);
+});
