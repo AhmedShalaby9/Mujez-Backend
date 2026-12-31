@@ -65,6 +65,9 @@ class LeadFields {
   @ApiPropertyOptional() @IsOptional() @Transform(trim) @IsString() @Length(1, 4000) notes?: string | null;
   /** What they need when it is not a real estate CRM (e.g. "a medical clinic system"). */
   @ApiPropertyOptional() @IsOptional() @Transform(trim) @IsString() @Length(1, 300) otherNeed?: string | null;
+  /** A second number (e.g. the office line) and what it is. */
+  @ApiPropertyOptional() @IsOptional() @Transform(trim) @IsString() @Length(2, 32) secondPhone?: string | null;
+  @ApiPropertyOptional() @IsOptional() @Transform(trim) @IsString() @Length(1, 60) secondPhoneLabel?: string | null;
   /** null = unassigned (the shared pool). */
   @ApiPropertyOptional() @IsOptional() @ValidateIf((_, v) => v !== null) @IsUUID() ownerId?: string | null;
 }
