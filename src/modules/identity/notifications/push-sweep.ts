@@ -53,6 +53,8 @@ const SALES_HEADINGS: Record<string, [string, string]> = {
   "sales.task.assigned": ["New task", "مهمة جديدة"],
   "sales.activity.booked": ["New booking", "موعد جديد"],
   "sales.activity.soon": ["Starting soon", "قرّب الموعد"],
+  "sales.task.due": ["Tasks for today", "مهام النهارده"],
+  "sales.task.overdue": ["Overdue tasks", "مهام متأخرة"],
   "push.test": ["Mujez", "موجز"],
 };
 
@@ -68,6 +70,36 @@ export async function queueSalesReminders(db: DatabaseService) {
        JOIN platform.users u ON u.id=a.owner_user_id AND u.status='active'
        WHERE a.done_at IS NULL AND a.cancelled_at IS NULL AND a.starts_at>now() AND a.starts_at<=now()+interval '15 minutes'
        ON CONFLICT DO NOTHING`,
+    );
+    return r.rowCount ?? 0;
+  });
+}
+
+/**
+ * Once a day from 9:00 Cairo time: each person hears about their open tasks due today,
+ * and separately about the ones already overdue. `now` is for tests.
+ */
+export async function queueSalesTaskReminders(db: DatabaseService, now?: Date) {
+  return db.platform(async (c) => {
+    const r = await c.query(
+      `WITH d AS (SELECT (COALESCE($1::timestamptz,now()) AT TIME ZONE 'Africa/Cairo') AS t),
+       x AS (
+         SELECT t.assignee_user_id AS u, CASE WHEN t.due_date=(SELECT t::date FROM d) THEN 'due' ELSE 'overdue' END AS k,
+           count(*)::int AS n, string_agg(t.title, ', ' ORDER BY t.due_date, t.created_at) AS titles
+         FROM platform.sales_tasks t JOIN platform.users u ON u.id=t.assignee_user_id AND u.status='active'
+         WHERE t.status='open' AND t.due_date<=(SELECT t::date FROM d)
+         GROUP BY 1,2)
+       INSERT INTO platform.sales_notifications(user_id,event_id,kind,title,route,created_at)
+       SELECT x.u, md5(x.u::text||(SELECT t::date FROM d)::text||x.k)::uuid, 'sales.task.'||x.k,
+         left(CASE
+           WHEN x.k='due' AND x.n=1 THEN 'Due today: '||x.titles
+           WHEN x.k='due' THEN x.n||' tasks due today: '||x.titles
+           WHEN x.n=1 THEN 'Overdue: '||x.titles
+           ELSE x.n||' overdue tasks: '||x.titles END,300),
+         '/admin/sales-tasks', COALESCE($1::timestamptz,now())
+       FROM x WHERE extract(hour FROM (SELECT t FROM d))>=9
+       ON CONFLICT DO NOTHING`,
+      [now ?? null],
     );
     return r.rowCount ?? 0;
   });

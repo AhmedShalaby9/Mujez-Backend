@@ -5,7 +5,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { PGlite } from "@electric-sql/pglite";
 import { InternalSalesService } from "../dist/modules/platform/internal-sales/internal-sales.service.js";
 import { SalesTasksService } from "../dist/modules/platform/internal-sales/sales-tasks.service.js";
-import { runSalesPushSweep, queueSalesReminders } from "../dist/modules/identity/notifications/push-sweep.js";
+import { runSalesPushSweep, queueSalesReminders, queueSalesTaskReminders } from "../dist/modules/identity/notifications/push-sweep.js";
 
 const db = new PGlite();
 const transact = async (work) => {
@@ -325,4 +325,21 @@ test("other need: saved on the lead, and required to move a lead to Needs anothe
   assert.equal(ev.note, "Gym membership system");
   // Already known: moving l needs no new text.
   assert.equal((await service.update(me(), l.id, { version: l.version, stage: "needs_other_system" })).stage, "needs_other_system");
+});
+
+test("task reminders: from 9:00 Cairo, one 'due today' and one 'overdue' per person per day", async () => {
+  await db.exec("DELETE FROM platform.sales_notifications; UPDATE platform.sales_tasks SET status='done'");
+  await tasks.create(boss(), { title: "Call Acme", assigneeId: rep, dueDate: "2099-03-10" });
+  await tasks.create(boss(), { title: "Send proposal", assigneeId: rep, dueDate: "2099-03-10" });
+  await tasks.create(boss(), { title: "Old follow-up", assigneeId: rep, dueDate: "2099-03-01" });
+  await tasks.create(boss(), { title: "Tomorrow", assigneeId: rep, dueDate: "2099-03-11" });
+  const run = (iso) => queueSalesTaskReminders({ platform: (w) => transact(w) }, new Date(iso));
+  assert.equal(await run("2099-03-10T05:30:00Z"), 0, "07:30 Cairo is too early");
+  assert.equal(await run("2099-03-10T07:05:00Z"), 2);
+  assert.equal(await run("2099-03-10T12:00:00Z"), 0, "once a day");
+  const due = (await inbox(rep, "sales.task.due"))[0], late = (await inbox(rep, "sales.task.overdue"))[0];
+  assert.equal(due.title, "2 tasks due today: Call Acme, Send proposal");
+  assert.equal(late.title, "Overdue: Old follow-up");
+  assert.equal(due.route, "/admin/sales-tasks");
+  assert.equal(await run("2099-03-11T07:05:00Z"), 2, "next day: Tomorrow is due, the rest overdue");
 });
