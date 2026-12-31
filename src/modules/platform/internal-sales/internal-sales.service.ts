@@ -57,6 +57,8 @@ function lead(r: any) {
     fullName: r.full_name,
     companyName: r.company_name,
     phone: r.phone,
+    secondPhone: r.second_phone ?? null,
+    secondPhoneLabel: r.second_phone_label ?? null,
     email: r.email,
     city: r.city,
     companyType: r.company_type,
@@ -255,7 +257,7 @@ export class InternalSalesService {
       if (q.search?.trim()) {
         args.push("%" + q.search.trim().replace(/[\\%_]/g, (m) => "\\" + m) + "%");
         const n = args.length;
-        where += ` AND (l.full_name ILIKE $${n} OR l.company_name ILIKE $${n} OR l.phone ILIKE $${n} OR l.email ILIKE $${n} OR l.campaign ILIKE $${n})`;
+        where += ` AND (l.full_name ILIKE $${n} OR l.company_name ILIKE $${n} OR l.phone ILIKE $${n} OR l.second_phone ILIKE $${n} OR l.email ILIKE $${n} OR l.campaign ILIKE $${n})`;
       }
       if (q.ownerId === "none") where += " AND l.owner_user_id IS NULL";
       else if (q.ownerId) {
@@ -320,6 +322,7 @@ export class InternalSalesService {
   async create(s: Seller, b: LeadInput) {
     return this.db.platform(async (c) => {
       const phone = b.phone ? salesPhone(b.phone) : null;
+      const second = b.secondPhone ? salesPhone(b.secondPhone) : null;
       const email = b.email?.trim().toLowerCase() || null;
       if (!phone && !email) throw new BadRequestException("Enter a phone number or an email");
       const dup = await this.duplicate(c, phone, email);
@@ -333,9 +336,9 @@ export class InternalSalesService {
       const owner = b.ownerId === undefined ? (all(s) ? null : s.id) : await this.owner(c, s, b.ownerId);
       const r = (
         await c.query(
-          `INSERT INTO platform.sales_leads(full_name,company_name,phone,email,city,company_type,team_size,source,campaign,stage,notes,owner_user_id,created_by,other_need)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id`,
-          [b.fullName, b.companyName ?? null, phone, email, b.city ?? null, b.companyType ?? null, b.teamSize ?? null, b.source ?? "manual", b.campaign ?? null, b.stage ?? "new", b.notes ?? null, owner, s.id, b.otherNeed ?? null],
+          `INSERT INTO platform.sales_leads(full_name,company_name,phone,email,city,company_type,team_size,source,campaign,stage,notes,owner_user_id,created_by,other_need,second_phone,second_phone_label)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) RETURNING id`,
+          [b.fullName, b.companyName ?? null, phone, email, b.city ?? null, b.companyType ?? null, b.teamSize ?? null, b.source ?? "manual", b.campaign ?? null, b.stage ?? "new", b.notes ?? null, owner, s.id, b.otherNeed ?? null, second, second ? (b.secondPhoneLabel ?? null) : null],
         )
       ).rows[0];
       await logEvent(c, r.id, s.id, "created", null, { source: b.source ?? "manual", campaign: b.campaign ?? null });
@@ -372,6 +375,9 @@ export class InternalSalesService {
       if (b.fullName !== undefined) put("full_name", b.fullName);
       if (b.companyName !== undefined) put("company_name", b.companyName);
       if (phone !== undefined) put("phone", phone);
+      if (b.secondPhone !== undefined) put("second_phone", b.secondPhone === null ? null : salesPhone(b.secondPhone));
+      if (b.secondPhoneLabel !== undefined || b.secondPhone === null)
+        put("second_phone_label", b.secondPhone === null ? null : (b.secondPhoneLabel ?? null));
       if (email !== undefined) put("email", email);
       if (b.city !== undefined) put("city", b.city);
       if (b.companyType !== undefined) put("company_type", b.companyType);
