@@ -5,6 +5,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { PGlite } from "@electric-sql/pglite";
 import { InternalSalesService } from "../dist/modules/platform/internal-sales/internal-sales.service.js";
 import { SalesTasksService } from "../dist/modules/platform/internal-sales/sales-tasks.service.js";
+import { runSalesPushSweep, queueSalesReminders, queueSalesTaskReminders } from "../dist/modules/identity/notifications/push-sweep.js";
 
 const db = new PGlite();
 const transact = async (work) => {
@@ -253,4 +254,92 @@ test("tasks: role has sales.tasks, buckets, own-scope assignment, lead link, don
   const timeline = (await service.detail(me(), l.id)).timeline.filter((e) => e.kind === "task");
   assert.deepEqual(timeline.map((e) => e.details.action), ["cancelled", "completed", "created"]);
   await assert.rejects(() => tasks.update(me(), t.id, { version: 1, title: "z" }), /changed/);
+});
+
+const inbox = async (user, kind) =>
+  (await db.query("SELECT kind,title,route,pushed_at FROM platform.sales_notifications WHERE user_id=$1 AND ($2::text IS NULL OR kind=$2) ORDER BY created_at", [user, kind ?? null])).rows;
+
+test("notifications: assigned leads, stage moves and comments by others, tasks, bookings, website requests; never your own", async () => {
+  await db.exec("DELETE FROM platform.sales_notifications");
+  const l = await service.create(boss(), { fullName: "Push lead", companyName: "Acme", phone: "+201777777777", ownerId: rep });
+  assert.match((await inbox(rep, "sales.lead.assigned"))[0].title, /New lead for you: Push lead · Acme · by root@test.example/);
+  assert.equal((await inbox(rep, "sales.lead.assigned"))[0].route, `/admin/sales-leads?leadId=${l.id}`);
+  // The rep moving their own lead tells nobody; the boss moving it tells the rep.
+  const mine = await service.update(me(), l.id, { version: l.version, stage: "contacted" });
+  assert.equal((await inbox(rep, "sales.lead.stage_changed")).length, 0);
+  await service.update(boss(), l.id, { version: mine.version, stage: "callback" });
+  assert.match((await inbox(rep, "sales.lead.stage_changed"))[0].title, /Push lead is now Callback · by root/);
+  await service.feedback(boss(), l.id, { kind: "comment", note: "Price sent" });
+  assert.match((await inbox(rep, "sales.lead.commented"))[0].title, /commented on Push lead: Price sent/);
+  await service.feedback(me(), l.id, { kind: "comment", note: "Thanks" });
+  assert.equal((await inbox(root, "sales.lead.commented")).length, 0, "no owner other than rep");
+  await tasks.create(boss(), { title: "Call Acme", assigneeId: rep, dueDate: "2099-02-01" });
+  assert.match((await inbox(rep, "sales.task.assigned"))[0].title, /New task for you: Call Acme · due 2099-02-01/);
+  await tasks.create(me(), { title: "My own" });
+  assert.equal((await inbox(rep, "sales.task.assigned")).length, 1);
+  const soon = new Date(Date.now() + 10 * 60000).toISOString();
+  await service.addActivity(boss(), { leadId: l.id, kind: "demo", title: "Demo", startsAt: soon, ownerId: rep });
+  assert.match((await inbox(rep, "sales.activity.booked"))[0].title, /booked a demo for you with Push lead/);
+  // 15 minutes before, once.
+  await queueSalesReminders({ platform: (w) => transact(w) });
+  await queueSalesReminders({ platform: (w) => transact(w) });
+  const reminders = await inbox(rep, "sales.activity.soon");
+  assert.equal(reminders.length, 1);
+  assert.match(reminders[0].title, /^Demo with Push lead at \d\d:\d\d · Demo$/);
+  // Website demo requests go to whoever has sales.all.
+  const reqId = crypto.randomUUID();
+  await db.query(
+    `INSERT INTO platform.demo_requests(id,request_id,fingerprint,full_name,company_name,email,phone) VALUES ($1,$2,'fp','Web Person','Web Co','web@example.test','+201888888888')`,
+    [reqId, crypto.randomUUID()],
+  );
+  await transact((c) => InternalSalesService.fromDemoRequest(c, { id: reqId, fullName: "Web Person", companyName: "Web Co", email: "web@example.test", phone: "+201888888888" }));
+  assert.match((await inbox(root, "sales.lead.website"))[0].title, /New demo request: Web Person · Web Co/);
+  assert.equal((await inbox(rep, "sales.lead.website")).length, 0);
+});
+
+test("push sweep: sales notifications go to the person's phones, the queue clears, dead tokens are dropped; a token moves between company and sales accounts", async () => {
+  const T1 = "sales-token-".padEnd(40, "a"), T2 = "sales-token-".padEnd(40, "b");
+  await db.query("SELECT platform.claim_sales_push_token($1,$2,'ios','ar')", [rep, T1]);
+  await db.query("SELECT platform.claim_sales_push_token($1,$2,'android','en')", [rep, T2]);
+  await db.query("SELECT platform.claim_sales_push_token($1,$2,'android','en')", [other, T2]);
+  assert.deepEqual((await db.query("SELECT user_id::text AS u,token FROM platform.sales_push_devices ORDER BY token")).rows.map((r) => [r.u, r.token]), [[rep, T1], [other, T2]]);
+  await db.exec("UPDATE platform.sales_notifications SET pushed_at=now()");
+  await transact((c) => c.query("INSERT INTO platform.sales_notifications(user_id,kind,title,route) VALUES($1,'sales.lead.assigned','New lead for you: X','/admin/sales-leads'),($2,'sales.task.assigned','New task for you: Y','/admin/sales-tasks')", [rep, other]));
+  const sent = [];
+  const fcm = { send: async (token, m) => (sent.push([token, m.title, m.body, m.data.route]), token === T2 ? "invalid_token" : "sent") };
+  const r = await runSalesPushSweep({ platform: (w) => transact(w) }, fcm);
+  assert.deepEqual(r, { sent: 1, removed: 1 });
+  assert.deepEqual(sent.sort(), [[T1, "عميل جديد", "New lead for you: X", "/admin/sales-leads"], [T2, "New task", "New task for you: Y", "/admin/sales-tasks"]]);
+  assert.equal((await db.query("SELECT count(*)::int AS n FROM platform.sales_notifications WHERE pushed_at IS NULL")).rows[0].n, 0);
+  assert.equal((await db.query("SELECT count(*)::int AS n FROM platform.sales_push_devices WHERE token=$1", [T2])).rows[0].n, 0);
+});
+
+test("other need: saved on the lead, and required to move a lead to Needs another system", async () => {
+  const l = await service.create(me(), { fullName: "Clinic owner", phone: "+201999999999", companyType: "other", otherNeed: "Medical clinic system" });
+  assert.equal(l.otherNeed, "Medical clinic system");
+  const l2 = await service.create(me(), { fullName: "Gym owner", phone: "+201999999998" });
+  await assert.rejects(() => service.update(me(), l2.id, { version: l2.version, stage: "needs_other_system" }), /what system/);
+  const moved = await service.update(me(), l2.id, { version: l2.version, stage: "needs_other_system", otherNeed: "Gym membership system" });
+  assert.equal(moved.otherNeed, "Gym membership system");
+  const ev = (await service.detail(me(), l2.id)).timeline.find((e) => e.kind === "stage");
+  assert.equal(ev.note, "Gym membership system");
+  // Already known: moving l needs no new text.
+  assert.equal((await service.update(me(), l.id, { version: l.version, stage: "needs_other_system" })).stage, "needs_other_system");
+});
+
+test("task reminders: from 9:00 Cairo, one 'due today' and one 'overdue' per person per day", async () => {
+  await db.exec("DELETE FROM platform.sales_notifications; UPDATE platform.sales_tasks SET status='done'");
+  await tasks.create(boss(), { title: "Call Acme", assigneeId: rep, dueDate: "2099-03-10" });
+  await tasks.create(boss(), { title: "Send proposal", assigneeId: rep, dueDate: "2099-03-10" });
+  await tasks.create(boss(), { title: "Old follow-up", assigneeId: rep, dueDate: "2099-03-01" });
+  await tasks.create(boss(), { title: "Tomorrow", assigneeId: rep, dueDate: "2099-03-11" });
+  const run = (iso) => queueSalesTaskReminders({ platform: (w) => transact(w) }, new Date(iso));
+  assert.equal(await run("2099-03-10T05:30:00Z"), 0, "07:30 Cairo is too early");
+  assert.equal(await run("2099-03-10T07:05:00Z"), 2);
+  assert.equal(await run("2099-03-10T12:00:00Z"), 0, "once a day");
+  const due = (await inbox(rep, "sales.task.due"))[0], late = (await inbox(rep, "sales.task.overdue"))[0];
+  assert.equal(due.title, "2 tasks due today: Call Acme, Send proposal");
+  assert.equal(late.title, "Overdue: Old follow-up");
+  assert.equal(due.route, "/admin/sales-tasks");
+  assert.equal(await run("2099-03-11T07:05:00Z"), 2, "next day: Tomorrow is due, the rest overdue");
 });
