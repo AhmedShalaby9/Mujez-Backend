@@ -193,6 +193,31 @@ services:
       retries: 3
       start_period: 20s
     logging: *logging
+  cold-import-worker:
+    image: ${API_IMAGE:-mujez-staging-api:current}
+    command: [node, dist/modules/sales/cold-calls/cold-import.worker.js]
+    restart: unless-stopped
+    mem_limit: 512m
+    cpus: 1.0
+    env_file:
+      - path: ./api.env
+        format: raw
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          CMD,
+          node,
+          -e,
+          "try{process.exit(Date.now()-require('fs').statSync('/tmp/mujez-cold-import-heartbeat').mtimeMs<300000?0:1)}catch{process.exit(1)}",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    logging: *logging
   maintenance:
     image: ${API_IMAGE:-mujez-staging-api:current}
     profiles: [maintenance]
