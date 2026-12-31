@@ -4,7 +4,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { DatabaseService } from "../../../infrastructure/database/database.service.js";
 import { parseEnvironment } from "../../../config/env.js";
 import { FcmClient } from "../../../infrastructure/push/fcm.client.js";
-import { queueCallbacksDue, queueSalesReminders, runPushSweep, runSalesPushSweep } from "./push-sweep.js";
+import { queueCallbacksDue, queueSalesReminders, queueSalesTaskReminders, runPushSweep, runSalesPushSweep } from "./push-sweep.js";
 
 /** Sends push notifications every few seconds and queues due cold-call
  * callbacks every minute. */
@@ -30,7 +30,7 @@ async function main() {
       try {
         if (Date.now() - lastCallbacks > 60_000) {
           lastCallbacks = Date.now();
-          const queued = (await queueCallbacksDue(db)) + (await queueSalesReminders(db));
+          const queued = (await queueCallbacksDue(db)) + (await queueSalesReminders(db)) + (await queueSalesTaskReminders(db));
           if (queued)
             console.log(
               JSON.stringify({ event: "push.callbacks_queued", queued }),
