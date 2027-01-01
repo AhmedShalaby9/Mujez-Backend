@@ -484,12 +484,12 @@ test("a contract file is required to become contracted", async () => {
 test("deals filter by several statuses, creation period and my deals, with faceted counts", async () => {
   h.state.principal = owner;
   const made = {};
-  for (const [key, status, created, mine] of [
-    ["a", "eoi", "now()", false],
-    ["b", "reservation", "now()", true],
-    ["c", "contracted", "now()", true],
-    ["d", "reservation", "now()-interval '1 year'", false],
-    ["e", "cancelled", "now()-interval '3 years'", false],
+  for (const [key, status, yearsAgo, mine] of [
+    ["a", "eoi", 0, false],
+    ["b", "reservation", 0, true],
+    ["c", "contracted", 0, true],
+    ["d", "reservation", 1, false],
+    ["e", "cancelled", 3, false],
   ]) {
     const status0 = status === "cancelled" ? "reservation" : status;
     const r = (
@@ -503,8 +503,11 @@ test("deals filter by several statuses, creation period and my deals, with facet
       )
     ).body;
     await h.db.query(
-      `UPDATE tenant.brokerage_deals SET status=$2,created_at=date_trunc('month',now())+interval '2 days'+(${created}-now()) WHERE id=$1`,
-      [r.id, status],
+      `UPDATE tenant.brokerage_deals SET status=$2,
+       created_at=(date_trunc('month',now() AT TIME ZONE 'Africa/Cairo')
+         - $3::int * interval '1 year') AT TIME ZONE 'Africa/Cairo'
+       WHERE id=$1`,
+      [r.id, status, yearsAgo],
     );
     made[key] = r.id;
   }
