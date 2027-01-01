@@ -5,6 +5,7 @@ import {
   HttpException,
   Logger,
 } from "@nestjs/common";
+import * as Sentry from "@sentry/node";
 import type { Response, Request } from "express";
 
 @Catch()
@@ -31,7 +32,7 @@ export class ApiErrorFilter implements ExceptionFilter {
       429: "rate_limited",
       503: "service_unavailable",
     };
-    if (status >= 500)
+    if (status >= 500) {
       this.logger.error(
         JSON.stringify({
           requestId: response.getHeader("X-Request-Id"),
@@ -40,6 +41,10 @@ export class ApiErrorFilter implements ExceptionFilter {
           errorType: error instanceof Error ? error.name : "Unknown",
         }),
       );
+      Sentry.captureException(error, {
+        tags: { requestId: String(response.getHeader("X-Request-Id") ?? "") },
+      });
+    }
     response.status(status).json({
       code: detail.code ?? codes[status] ?? "internal_error",
       message:
