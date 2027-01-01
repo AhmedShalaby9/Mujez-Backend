@@ -363,7 +363,9 @@ test("scheduled advance deductions are capped, update HR and finance once, and r
         amountMinor: "100000",
         mode: "monthly",
         installments: 2,
-        firstDue: new Date(Date.now() + 86400000).toISOString().slice(0, 10),
+        firstDue: new Date(Date.parse(today + "T00:00:00Z") + 86400000)
+          .toISOString()
+          .slice(0, 10),
         reason: "Monthly salary advance",
       }),
     )
