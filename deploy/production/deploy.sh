@@ -113,7 +113,7 @@ install -m 600 "$active/.env" "$candidate/.env"
 install -m 600 "$active/admin.env" "$candidate/admin.env"
 install -m 600 "$active/api.env" "$candidate/api.env"
 if [[ -s "$incoming/gemini.env" ]]; then
-  sed -i '/^GEMINI_API_KEY=/d;/^GEMINI_TRANSCRIBE_MODEL=/d' "$candidate/api.env"
+  sed -i '/^GEMINI_API_KEY=/d;/^GEMINI_TRANSCRIBE_MODEL=/d;/^SENTRY_DSN=/d' "$candidate/api.env"
   cat "$incoming/gemini.env" >> "$candidate/api.env"
 fi
 sed -i '/^API_IMAGE=/d' "$candidate/.env"

@@ -42,6 +42,7 @@ jobs:
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           META_APP_SECRET: ${{ secrets.META_APP_SECRET }}
           META_WEBHOOK_VERIFY_TOKEN: ${{ secrets.META_WEBHOOK_VERIFY_TOKEN }}
+          SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
           BACKEND_PATH: ${{ vars.BACKEND_PATH || '/opt/mujez-staging/backend' }}
         run: |
           set -euo pipefail
@@ -57,6 +58,7 @@ jobs:
           printf 'R2_ACCESS_KEY_ID=%s\nR2_SECRET_ACCESS_KEY=%s\n' "$R2_ACCESS_KEY_ID" "$R2_SECRET_ACCESS_KEY" >> "$RUNNER_TEMP/staging.env"
           if [[ -n "${META_APP_SECRET:-}" ]]; then printf 'META_APP_SECRET=%s\n' "$META_APP_SECRET" >> "$RUNNER_TEMP/staging.env"; fi
           if [[ -n "${META_WEBHOOK_VERIFY_TOKEN:-}" ]]; then printf 'META_WEBHOOK_VERIFY_TOKEN=%s\n' "$META_WEBHOOK_VERIFY_TOKEN" >> "$RUNNER_TEMP/staging.env"; fi
+          if [[ -n "${SENTRY_DSN:-}" ]]; then printf 'SENTRY_DSN=%s\n' "$SENTRY_DSN" >> "$RUNNER_TEMP/staging.env"; fi
           tar --exclude='*.env' --exclude='.env*' --exclude='__pycache__' -czf "$RUNNER_TEMP/source.tar.gz" \
             Dockerfile .dockerignore package.json package-lock.json tsconfig.json src assets scripts database deploy
           ssh staging-actions "install -d -m 700 $incoming"
