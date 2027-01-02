@@ -31,9 +31,6 @@ services:
       timeout: 3s
       retries: 20
     logging: *logging
-  # Not yet on the request path: DATABASE_URL/PLATFORM_DATABASE_URL still point
-  # straight at postgres. Flipping them to pgbouncer:6432 is a deliberate,
-  # separate step once this is confirmed healthy here.
   pgbouncer:
     build:
       context: ./pgbouncer
@@ -76,6 +73,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      pgbouncer:
+        condition: service_healthy
     healthcheck:
       test:
         [
@@ -98,6 +97,8 @@ services:
         format: raw
     depends_on:
       postgres:
+        condition: service_healthy
+      pgbouncer:
         condition: service_healthy
     healthcheck:
       test:
@@ -126,6 +127,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      pgbouncer:
+        condition: service_healthy
     healthcheck:
       test:
         [
@@ -148,6 +151,8 @@ services:
         format: raw
     depends_on:
       postgres:
+        condition: service_healthy
+      pgbouncer:
         condition: service_healthy
     healthcheck:
       test:
@@ -177,6 +182,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      pgbouncer:
+        condition: service_healthy
     healthcheck:
       test:
         [
@@ -199,6 +206,8 @@ services:
         format: raw
     depends_on:
       postgres:
+        condition: service_healthy
+      pgbouncer:
         condition: service_healthy
     healthcheck:
       test:
@@ -224,6 +233,8 @@ services:
         format: raw
     depends_on:
       postgres:
+        condition: service_healthy
+      pgbouncer:
         condition: service_healthy
     healthcheck:
       test:
