@@ -29,7 +29,7 @@ printf 'API_IMAGE=mujez-staging-api:%s\n' "$release_id" >> "$candidate/.env"
 dc() { docker compose --project-directory "$candidate" -f "$candidate/compose.yaml" "$@"; }
 old_dc() { docker compose --project-directory "$active" -f "$active/compose.yaml" "$@"; }
 dc config --quiet
-dc build api
+dc build api pgbouncer
 welcome_mail_args=()
 if [[ -s /opt/mujez-staging/shared/welcome-mail.env ]]; then welcome_mail_args+=(--env-file /opt/mujez-staging/shared/welcome-mail.env); fi
 docker run --rm --env-file "$candidate/api.env" "${welcome_mail_args[@]}" "mujez-staging-api:$release_id" \
