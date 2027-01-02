@@ -45,6 +45,10 @@ const schema = z.object({
   META_API_VERSION: z.string().regex(/^v\d+\.\d+$/).default("v27.0"),
   /** Firebase service-account JSON for push notifications; push is off without it. */
   FIREBASE_SERVICE_ACCOUNT_FILE: z.string().min(1).optional(),
+  /** Error tracking is off without it (local dev, tests). */
+  SENTRY_DSN: z.string().url().optional(),
+  /** Tags reported errors so staging and production don't mix in Sentry. */
+  SENTRY_ENVIRONMENT: z.string().min(1).default("development"),
 });
 export type Environment = z.infer<typeof schema>;
 export function parseEnvironment(input: NodeJS.ProcessEnv): Environment {

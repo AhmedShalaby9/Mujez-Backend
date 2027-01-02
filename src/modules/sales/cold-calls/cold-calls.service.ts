@@ -1096,9 +1096,15 @@ export class ColdCallsService {
       };
     });
   }
-  async import(p: Principal, file: ColdFile | undefined, b: ColdImport) {
+  async import(
+    p: Principal,
+    file: ColdFile | undefined,
+    b: ColdImport,
+    progress?: (percent: number) => Promise<void>,
+  ) {
     await this.uploadAccess(p);
     const data = await parseColdFile(file, coldMappings(b));
+    await progress?.(35);
     return this.sales.write(
       p,
       "leads.manage",

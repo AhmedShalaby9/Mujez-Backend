@@ -28,10 +28,10 @@ jobs:
         run: npm ci && npm test
       - name: Configure verified SSH access
         env:
-          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_HOST: ${{ secrets.STAGING_SSH_HOST }}
           SSH_USER: ${{ secrets.SSH_USER }}
           SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
-          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+          SSH_KNOWN_HOSTS: ${{ secrets.STAGING_SSH_KNOWN_HOSTS }}
           SSH_PORT: ${{ vars.SSH_PORT || '22' }}
         run: bash deploy/staging/setup-ssh.sh
       - name: Upload configuration, migrate, and deploy
@@ -56,6 +56,7 @@ jobs:
           if [[ -n "${GEMINI_API_KEY:-}" ]]; then printf 'GEMINI_API_KEY=%s\n' "$GEMINI_API_KEY" >> "$RUNNER_TEMP/staging.env"; fi
           printf 'R2_ENDPOINT=https://f501a67ac149c8fe3f2cc57c530f3821.r2.cloudflarestorage.com\nR2_BUCKET=mujez-staging\nR2_PUBLIC_BASE_URL=https://pub-0534758b11f345b090fc7d1c67a9584e.r2.dev\n' >> "$RUNNER_TEMP/staging.env"
           printf 'R2_ACCESS_KEY_ID=%s\nR2_SECRET_ACCESS_KEY=%s\n' "$R2_ACCESS_KEY_ID" "$R2_SECRET_ACCESS_KEY" >> "$RUNNER_TEMP/staging.env"
+          printf 'SENTRY_ENVIRONMENT=staging\n' >> "$RUNNER_TEMP/staging.env"
           if [[ -n "${META_APP_SECRET:-}" ]]; then printf 'META_APP_SECRET=%s\n' "$META_APP_SECRET" >> "$RUNNER_TEMP/staging.env"; fi
           if [[ -n "${META_WEBHOOK_VERIFY_TOKEN:-}" ]]; then printf 'META_WEBHOOK_VERIFY_TOKEN=%s\n' "$META_WEBHOOK_VERIFY_TOKEN" >> "$RUNNER_TEMP/staging.env"; fi
           if [[ -n "${SENTRY_DSN:-}" ]]; then printf 'SENTRY_DSN=%s\n' "$SENTRY_DSN" >> "$RUNNER_TEMP/staging.env"; fi

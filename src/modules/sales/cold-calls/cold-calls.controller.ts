@@ -8,6 +8,7 @@ import {
   Controller,
   Get,
   Post,
+  HttpCode,
   Req,
   Body,
   Query,
@@ -26,6 +27,7 @@ import type { Response } from "express";
 import { RequireAccess } from "../../../common/auth/access.js";
 import type { AuthRequest } from "../../../common/auth/access.guard.js";
 import { ColdCallsService } from "./cold-calls.service.js";
+import { ColdImportQueue } from "./cold-import-queue.service.js";
 import { coldTemplate, type ColdFile } from "./cold-calls-file.js";
 import {
   ColdQuery,
@@ -44,7 +46,30 @@ import {
 @Controller("api/v1/cold-calls")
 @RequireAccess(["company_admin", "company_user"], "leads.read")
 export class ColdCallsController {
-  constructor(private readonly s: ColdCallsService) {}
+  constructor(
+    private readonly s: ColdCallsService,
+    private readonly imports: ColdImportQueue,
+  ) {}
+  @Get("import-jobs")
+  @RequireAccess(["company_admin", "company_user"], "leads.manage")
+  importJobs(@Req() r: AuthRequest) {
+    return this.imports.list(r.principal);
+  }
+  @Post("import-jobs")
+  @HttpCode(202)
+  @RequireAccess(["company_admin", "company_user"], "leads.manage")
+  @UseInterceptors(
+    FileInterceptor("file", {
+      limits: { fileSize: 5 * 1024 * 1024, files: 1, fields: 9, fieldSize: 4000 },
+    }),
+  )
+  queueImport(
+    @Req() r: AuthRequest,
+    @UploadedFile() file: ColdFile,
+    @Body() input: ColdImport,
+  ) {
+    return this.imports.enqueue(r.principal, file, input);
+  }
   @Get() list(@Req() r: AuthRequest, @Query() q: ColdQuery) {
     return this.s.list(r.principal, q);
   }

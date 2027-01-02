@@ -1,9 +1,16 @@
+import * as Sentry from "@sentry/node";
 import "reflect-metadata";
 import { NestFactory } from "@nestjs/core";
 import { json } from "express";
 import { AppModule } from "./app.module.js";
 import { ENV, type Environment } from "./config/env.js";
 import { configureApp } from "./common/http/configure-app.js";
+// Before Nest does anything, so a startup failure is still reported. A
+// missing DSN (local dev, tests) leaves this a no-op.
+Sentry.init({
+  dsn: process.env.SENTRY_DSN,
+  environment: process.env.SENTRY_ENVIRONMENT ?? "development",
+});
 async function bootstrap() {
   const app = await NestFactory.create(AppModule, { bodyParser: true, rawBody: true });
   // Deal submissions can carry documents. Keep the larger limit on this route only.
