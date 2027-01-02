@@ -17,4 +17,5 @@ with open("/etc/pgbouncer/userlist.txt", "w") as f:
     f.write("\n".join(lines) + "\n")
 os.chmod("/etc/pgbouncer/userlist.txt", 0o600)
 PY
-exec pgbouncer /etc/pgbouncer/pgbouncer.ini
+chown pgbouncer:pgbouncer /etc/pgbouncer/userlist.txt
+exec su-exec pgbouncer pgbouncer /etc/pgbouncer/pgbouncer.ini
