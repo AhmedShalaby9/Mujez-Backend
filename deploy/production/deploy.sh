@@ -124,11 +124,59 @@ if '\n  meta-worker:\n' not in s:
         raise SystemExit('production compose maintenance block not found')
     p.write_text(s.replace(anchor, '\n' + block + '  maintenance:\n', 1))
 PY
+# Connection pooling (PgBouncer): added once, like push-worker/meta-worker
+# above. api and the six workers then wait for it before starting; their
+# DATABASE_URL/PLATFORM_DATABASE_URL are flipped to it as a separate,
+# manual, coordinated step directly on the server (see deploy/staging's
+# validate-env.py for why that can't go through a normal deploy).
+python3 - "$candidate/compose.yaml" <<'PY'
+import re
+from pathlib import Path
+
+p = Path(__import__('sys').argv[1])
+s = p.read_text()
+
+if '\n  pgbouncer:\n' not in s:
+    block = """  pgbouncer:
+    build:
+      context: ./pgbouncer
+    restart: unless-stopped
+    env_file:
+      - path: ./api.env
+        format: raw
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD-SHELL, "nc -z 127.0.0.1 6432"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    logging: *logging
+"""
+    anchor = '\n  api:\n'
+    if anchor not in s:
+        raise SystemExit('production compose api block not found')
+    s = s.replace(anchor, '\n' + block + '  api:\n', 1)
+
+api_old = "    depends_on:\n      postgres:\n        condition: service_healthy\n      redis:\n        condition: service_healthy\n    healthcheck:"
+api_new = "    depends_on:\n      postgres:\n        condition: service_healthy\n      redis:\n        condition: service_healthy\n      pgbouncer:\n        condition: service_healthy\n    healthcheck:"
+if api_old in s:
+    s = s.replace(api_old, api_new, 1)
+
+worker_pattern = re.compile(
+    r"(    depends_on:\n      postgres:\n        condition: service_healthy\n)(    healthcheck:\n      test:\n        \[\n          CMD,\n          node,)"
+)
+s = worker_pattern.sub(r"\1      pgbouncer:\n        condition: service_healthy\n\2", s)
+
+p.write_text(s)
+PY
 install -m 600 "$active/.env" "$candidate/.env"
 install -m 600 "$active/admin.env" "$candidate/admin.env"
 install -m 600 "$active/api.env" "$candidate/api.env"
 if [[ -s "$incoming/gemini.env" ]]; then
-  sed -i '/^GEMINI_API_KEY=/d;/^GEMINI_TRANSCRIBE_MODEL=/d' "$candidate/api.env"
+  sed -i '/^GEMINI_API_KEY=/d;/^GEMINI_TRANSCRIBE_MODEL=/d;/^SENTRY_DSN=/d' "$candidate/api.env"
   cat "$incoming/gemini.env" >> "$candidate/api.env"
 fi
 sed -i '/^API_IMAGE=/d' "$candidate/.env"
@@ -136,7 +184,7 @@ printf 'API_IMAGE=mujez-production-api:%s\n' "$release_id" >> "$candidate/.env"
 dc() { docker compose --project-directory "$candidate" -f "$candidate/compose.yaml" "$@"; }
 old_dc() { docker compose --project-directory "$active" -f "$active/compose.yaml" "$@"; }
 dc config --quiet
-dc build api
+dc build api pgbouncer
 docker run --rm \
   --env-file "$candidate/api.env" \
   --env-file "$candidate/admin.env" \
@@ -150,7 +198,7 @@ old_dc exec -T postgres pg_dump -U mujez_owner -d mujez -Fc > "$backup_dir/$rele
 test -s "$backup_dir/$release_id.dump"
 dc run --rm -T --interactive=false maintenance node scripts/migrate.mjs
 dc run --rm -T --interactive=false maintenance node scripts/migrate-r2-files.mjs
-if ! dc up -d --no-build --wait --wait-timeout 120 api routing-worker mail-worker finance-worker push-worker meta-worker cold-import-worker; then
+if ! dc up -d --no-build --wait --wait-timeout 120 pgbouncer api routing-worker mail-worker finance-worker push-worker meta-worker cold-import-worker; then
   dc stop cold-import-worker meta-worker push-worker finance-worker mail-worker routing-worker || true
   if old_dc config --services | grep -qx 'cold-import-worker'; then
     old_dc up -d --no-build --force-recreate --wait --wait-timeout 120 api routing-worker mail-worker finance-worker push-worker meta-worker cold-import-worker
