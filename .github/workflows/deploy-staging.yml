@@ -28,10 +28,10 @@ jobs:
         run: npm ci && npm test
       - name: Configure verified SSH access
         env:
-          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_HOST: ${{ secrets.STAGING_SSH_HOST }}
           SSH_USER: ${{ secrets.SSH_USER }}
           SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
-          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+          SSH_KNOWN_HOSTS: ${{ secrets.STAGING_SSH_KNOWN_HOSTS }}
           SSH_PORT: ${{ vars.SSH_PORT || '22' }}
         run: bash deploy/staging/setup-ssh.sh
       - name: Upload configuration, migrate, and deploy
